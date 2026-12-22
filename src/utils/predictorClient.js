@@ -2,7 +2,7 @@
 // The address is asked once and kept in the browser. Only activity summaries
 // (duration, distance, climb...) are sent, never the GPS tracks.
 const KEY = 'ah-predictor-url'
-export const PROTOCOL = 1
+export const PROTOCOL = 2
 
 export function savedServerUrl() {
   try { return localStorage.getItem(KEY) || '' } catch (e) { return '' }
@@ -52,4 +52,11 @@ export function activityFeatures(a) {
 
 export function runDiagnostic(url, payload) {
   return call(url, '/diagnostic', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, 30000)
+}
+
+export function runPredict(url, payload) {
+  return call(url, '/predict', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, 120000)
+}
+export function runBacktest(url, payload) {
+  return call(url, '/backtest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, 180000)
 }

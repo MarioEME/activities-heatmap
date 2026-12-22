@@ -2,7 +2,10 @@
 import { ref, computed, onMounted } from 'vue'
 import { useActivitiesStore } from '../stores/activities'
 import { t } from '../i18n'
-import { savedServerUrl, saveServerUrl, normalizeUrl, checkServer, activityFeatures, runDiagnostic } from '../utils/predictorClient'
+import { savedServerUrl, saveServerUrl, normalizeUrl, checkServer, activityFeatures, runPredict, runBacktest } from '../utils/predictorClient'
+import { seriesFromBytes } from '../utils/predictorSeries'
+import { sourceFileExtension } from '../utils/gpxExport'
+import { isPaceSport } from '../utils/sport'
 
 const store = useActivitiesStore()
 
@@ -25,37 +28,132 @@ async function connect(url) {
 function disconnect() { serverUrl.value = ''; saveServerUrl(''); online.value = false }
 onMounted(async () => { if (serverUrl.value) await connect(serverUrl.value); else askServer.value = true })
 
-// --- target + settings ---
-const hours = ref(14), minutes = ref(0), distance = ref(100), climb = ref(5000)
+// --- route to predict, settings ---
+const routeName = ref(''), route = ref(null) // { d, e } (metres) — no coordinates are kept
+const routeSource = ref('') // activity id chosen in the list
+const routeErr = ref('')
+const stopEvery = ref(10), stopMin = ref(3), tempC = ref('')
 const types = ref([]) // empty = all
-const windowMonths = ref(36), halfLife = ref(12)
+const windowMonths = ref(36), halfLife = ref(12), maxDetailed = ref(60)
 const excludedIds = ref([]), includeIds = ref([])
 
-const busy = ref(false), result = ref(null), error = ref('')
+const busy = ref(false), progress = ref(''), result = ref(null), prediction = ref(null), backtestRes = ref(null), error = ref('')
+
+const routeChoices = computed(() => store.activities.filter((a) => a.hasTrack && a.sourceFile).slice().sort((x, y) => (y.date || 0) - (x.date || 0)).slice(0, 300))
+
+async function loadRouteBytes(bytes, ext, name) {
+  routeErr.value = ''
+  const ser = await seriesFromBytes(bytes, ext, { withTime: false })
+  if (!ser) { route.value = null; routeErr.value = t('predict.errRoute'); return }
+  route.value = { d: ser.d, e: ser.e }; routeName.value = name
+}
+async function onRouteFile(ev) {
+  const f = ev.target.files?.[0]; ev.target.value = ''
+  if (!f) return
+  routeSource.value = ''
+  const ext = (f.name.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase()
+  await loadRouteBytes(new Uint8Array(await f.arrayBuffer()), ext, f.name)
+}
+async function onRoutePick() {
+  const a = store.activities.find((x) => String(x.id) === String(routeSource.value))
+  if (!a) return
+  const bytes = await store.fetchOriginalBytes(a.sourceFile)
+  if (bytes) await loadRouteBytes(bytes, sourceFileExtension(a.sourceFile), a.name)
+  else { route.value = null; routeErr.value = t('predict.errRoute') }
+}
+const routeKm = computed(() => (route.value ? route.value.d[route.value.d.length - 1] / 1000 : 0))
+const routeGain = computed(() => {
+  if (!route.value) return 0
+  let g = 0, last = route.value.e[0]
+  for (const x of route.value.e) { if (Math.abs(x - last) >= 3) { if (x > last) g += x - last; last = x } }
+  return g
+})
+
+// series of the most recent candidate activities (cached for the session)
+const seriesCache = new Map()
+async function withSeries() {
+  const now = Date.now(), maxAge = Number(windowMonths.value) * 30.4375 * 86400000
+  const wanted = store.activities
+    .filter((a) => a.hasTrack && a.sourceFile && a.movingTime > 1200 && a.distanceKm >= 3 && a.date && now - new Date(a.date).getTime() <= maxAge && (!types.value.length || types.value.includes(a.type)) && !excludedIds.value.includes(a.id))
+    .sort((x, y) => new Date(y.date) - new Date(x.date))
+    .slice(0, Number(maxDetailed.value) || 60)
+  const rows = store.activities.map(activityFeatures)
+  let n = 0
+  for (const a of wanted) {
+    progress.value = t('predict.reading', { n: ++n, total: wanted.length })
+    if (!seriesCache.has(a.id)) {
+      let ser = null
+      try {
+        const bytes = await store.fetchOriginalBytes(a.sourceFile)
+        if (bytes) ser = await seriesFromBytes(bytes, sourceFileExtension(a.sourceFile), { vmax: isPaceSport(a.type) ? 12 : 35 })
+      } catch (e) { /* skip */ }
+      seriesCache.set(a.id, ser)
+    }
+    const ser = seriesCache.get(a.id)
+    if (ser) rows.find((r) => r.id === a.id).series = ser
+    if (n % 5 === 0) await new Promise((r) => setTimeout(r, 0)) // keep the page responsive
+  }
+  progress.value = ''
+  return rows
+}
+
+const settingsPayload = () => ({ windowMonths: Number(windowMonths.value), halfLifeMonths: Number(halfLife.value), types: types.value, excludedIds: excludedIds.value, includeIds: includeIds.value })
 
 async function run() {
   if (!online.value) { askServer.value = true; return }
+  if (!route.value) { error.value = t('predict.needRoute'); return }
+  busy.value = true; error.value = ''; backtestRes.value = null
+  try {
+    const activities = await withSeries()
+    progress.value = t('predict.computing')
+    const out = await runPredict(serverUrl.value, {
+      activities, route: route.value, settings: settingsPayload(),
+      stops: { everyKm: Number(stopEvery.value) || 0, minutes: Number(stopMin.value) || 0 },
+      conditions: { tempC: tempC.value === '' ? null : Number(tempC.value) },
+    })
+    prediction.value = out.error ? null : out
+    result.value = out.diagnostic || null
+    if (out.error) error.value = t('predict.errNoData')
+  } catch (e) { error.value = e.message; online.value = false }
+  finally { busy.value = false; progress.value = '' }
+}
+async function validate() {
+  if (!online.value) { askServer.value = true; return }
   busy.value = true; error.value = ''
   try {
-    const durationSec = (Number(hours.value) || 0) * 3600 + (Number(minutes.value) || 0) * 60
-    result.value = await runDiagnostic(serverUrl.value, {
-      activities: store.activities.map(activityFeatures),
-      target: { durationSec, distanceKm: Number(distance.value), elevationGain: climb.value === '' ? null : Number(climb.value) },
-      settings: { windowMonths: Number(windowMonths.value), halfLifeMonths: Number(halfLife.value), types: types.value, excludedIds: excludedIds.value, includeIds: includeIds.value },
-    })
-  } catch (e) { error.value = e.message; online.value = false }
-  finally { busy.value = false }
+    const activities = await withSeries()
+    progress.value = t('predict.computing')
+    backtestRes.value = await runBacktest(serverUrl.value, { activities, settings: settingsPayload(), limit: 30 })
+  } catch (e) { error.value = e.message }
+  finally { busy.value = false; progress.value = '' }
 }
 function exclude(id) { if (!excludedIds.value.includes(id)) excludedIds.value.push(id); run() }
 function restore(id) { excludedIds.value = excludedIds.value.filter((x) => x !== id); run() }
 function include(id) { if (!includeIds.value.includes(id)) includeIds.value.push(id); run() }
 function toggleType(name) { types.value = types.value.includes(name) ? types.value.filter((x) => x !== name) : [...types.value, name] }
 
+const hhmm = (s) => { const m = Math.round(s / 60); return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}` }
+const pace = (s, km) => { const p = s / 60 / km; return `${Math.floor(p)}:${String(Math.round((p % 1) * 60)).padStart(2, '0')}` }
+const paramRows = computed(() => {
+  const m = prediction.value?.model
+  if (!m) return []
+  const T = prediction.value.time.p50 / 3600
+  const slow = (1 - Math.exp(m.params.aT.mean * Math.log1p(T))) * 100
+  return [
+    { k: t('predict.pFlat'), v: `${m.flatKmh.toFixed(1)} km/h` },
+    { k: t('predict.pFatigue', { h: Math.round(T) }), v: `-${slow.toFixed(0)} %` },
+    { k: t('predict.pDescent'), v: `${(m.params.aDn.mean * 100).toFixed(1)} % / 1000 m D−` },
+    { k: t('predict.pNoise'), v: `±${(m.sigmaDay * 100).toFixed(0)} %` },
+    { k: t('predict.pData'), v: t('predict.pDataV', { a: m.nActivities, w: m.nWindows, h: m.trainedHours.toFixed(1) }) },
+  ]
+})
+
 const maxBin = computed(() => Math.max(1, ...(result.value?.bins || []).map((b) => b.count)))
 const pct = (x) => Math.round(x * 100)
 const h1 = (x) => (Math.round(x * 10) / 10).toString()
 const warnText = (w) => {
   switch (w.code) {
+    case 'model-extrapolation': return t('predict.wModelExtrap', { pred: h1(w.predictedHours), trained: h1(w.trainedHours) })
     case 'extrapolation': return t('predict.wExtrapolation', { max: h1(w.maxHours), target: h1(w.targetHours), pct: pct(w.coverage) })
     case 'low-effective-n': return t('predict.wLowN', { n: h1(w.effectiveN) })
     case 'little-elevation': return t('predict.wLittleElev')
@@ -76,12 +174,23 @@ const warnText = (w) => {
     <p class="hint">{{ t('predict.intro') }}</p>
 
     <section class="card form">
-      <h3>{{ t('predict.target') }}</h3>
+      <h3>{{ t('predict.route') }}</h3>
       <div class="row">
-        <label>{{ t('predict.hours') }}<input type="number" min="0" v-model.number="hours" /></label>
-        <label>{{ t('predict.minutes') }}<input type="number" min="0" max="59" v-model.number="minutes" /></label>
-        <label>{{ t('predict.distance') }}<input type="number" min="1" step="0.1" v-model.number="distance" /></label>
-        <label>{{ t('predict.climb') }}<input type="number" min="0" v-model.number="climb" /></label>
+        <label>{{ t('predict.routeFile') }}<input type="file" accept=".gpx,.fit,.tcx" @change="onRouteFile" /></label>
+        <label>{{ t('predict.routeActivity') }}
+          <select v-model="routeSource" @change="onRoutePick">
+            <option value="">—</option>
+            <option v-for="a in routeChoices" :key="a.id" :value="a.id">{{ a.name }} · {{ Math.round(a.distanceKm) }} km</option>
+          </select>
+        </label>
+      </div>
+      <p v-if="route" class="hint"><b>{{ routeName }}</b> · {{ routeKm.toFixed(1) }} km · D+ {{ Math.round(routeGain) }} m</p>
+      <p v-if="routeErr" class="err">{{ routeErr }}</p>
+      <h3>{{ t('predict.conditions') }}</h3>
+      <div class="row">
+        <label>{{ t('predict.stopEvery') }}<input type="number" min="0" v-model.number="stopEvery" /></label>
+        <label>{{ t('predict.stopMin') }}<input type="number" min="0" v-model.number="stopMin" /></label>
+        <label>{{ t('predict.temp') }}<input type="number" v-model="tempC" placeholder="—" /></label>
       </div>
       <div class="row types">
         <span class="lbl">{{ t('predict.types') }}</span>
@@ -92,9 +201,43 @@ const warnText = (w) => {
       <div class="row">
         <label>{{ t('predict.windowMonths') }}<input type="number" min="1" v-model.number="windowMonths" /></label>
         <label>{{ t('predict.halfLife') }}<input type="number" min="1" v-model.number="halfLife" /></label>
-        <button class="btn primary" :disabled="busy" @click="run">{{ busy ? t('predict.running') : t('predict.run') }}</button>
+        <label>{{ t('predict.maxDetailed') }}<input type="number" min="5" max="150" v-model.number="maxDetailed" /></label>
+      </div>
+      <div class="row">
+        <button class="btn primary" :disabled="busy" @click="run">{{ busy ? (progress || t('predict.running')) : t('predict.predict') }}</button>
+        <button class="btn" :disabled="busy" @click="validate">{{ t('predict.validate') }}</button>
       </div>
       <p v-if="error" class="err">{{ error }}</p>
+    </section>
+
+    <section v-if="prediction" class="card result">
+      <h3>{{ t('predict.timeTitle') }}</h3>
+      <div class="big mono">{{ hhmm(prediction.time.p50) }}</div>
+      <p class="range mono">{{ t('predict.range') }}: {{ hhmm(prediction.time.p10) }} – {{ hhmm(prediction.time.p90) }} · {{ pace(prediction.time.p50, prediction.route.distanceKm) }} /km {{ t('predict.avg') }}</p>
+      <p v-if="prediction.time.stopS" class="hint">{{ t('predict.includesStops', { t: hhmm(prediction.time.stopS) }) }}</p>
+      <table class="cp">
+        <thead><tr><th>km</th><th class="n">{{ t('predict.clock') }}</th><th class="n">{{ t('predict.range') }}</th></tr></thead>
+        <tbody><tr v-for="c in prediction.checkpoints" :key="c.km"><td class="mono">{{ c.km % 1 ? c.km.toFixed(1) : c.km }}</td><td class="n mono"><b>{{ hhmm(c.p50) }}</b></td><td class="n mono">{{ hhmm(c.p10) }} – {{ hhmm(c.p90) }}</td></tr></tbody>
+      </table>
+      <h3>{{ t('predict.model') }}</h3>
+      <ul class="params"><li v-for="r in paramRows" :key="r.k"><span>{{ r.k }}</span><b class="mono">{{ r.v }}</b></li></ul>
+    </section>
+
+    <section v-if="backtestRes" class="card">
+      <h3>{{ t('predict.backtest') }}</h3>
+      <p v-if="!backtestRes.summary" class="hint">{{ t('predict.btNone') }}</p>
+      <template v-else>
+        <section class="stats">
+          <div class="stat"><b class="mono">{{ backtestRes.summary.n }}</b><span>{{ t('predict.btN') }}</span></div>
+          <div class="stat"><b class="mono">{{ backtestRes.summary.medianAbsErrPct.toFixed(1) }}%</b><span>{{ t('predict.btMedian') }}</span></div>
+          <div class="stat"><b class="mono">{{ backtestRes.summary.meanErrPct > 0 ? '+' : '' }}{{ backtestRes.summary.meanErrPct.toFixed(1) }}%</b><span>{{ t('predict.btBias') }}</span></div>
+          <div class="stat"><b class="mono">{{ Math.round(backtestRes.summary.inside80 * 100) }}%</b><span>{{ t('predict.btInside') }}</span></div>
+        </section>
+        <table>
+          <thead><tr><th>{{ t('predict.colName') }}</th><th class="n">km</th><th class="n">{{ t('predict.btActual') }}</th><th class="n">{{ t('predict.btPred') }}</th><th class="n">%</th></tr></thead>
+          <tbody><tr v-for="r in backtestRes.rows" :key="r.id"><td class="nm">{{ r.name }}</td><td class="n mono">{{ r.km.toFixed(1) }}</td><td class="n mono">{{ hhmm(r.actual) }}</td><td class="n mono">{{ hhmm(r.p50) }} <small>({{ hhmm(r.p10) }}–{{ hhmm(r.p90) }})</small></td><td class="n mono" :class="{ out: !r.inside }">{{ r.errPct > 0 ? '+' : '' }}{{ r.errPct.toFixed(1) }}</td></tr></tbody>
+        </table>
+      </template>
     </section>
 
     <template v-if="result">
@@ -202,4 +345,9 @@ th { text-align: left; font-weight: 600; color: var(--text-muted); font-size: 11
 .dialog { background: var(--panel-bg, var(--surface)); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px; width: 420px; max-width: 100%; box-shadow: var(--shadow); }
 .dialog h3 { margin: 0 0 6px; }
 @media (max-width: 720px) { .predict-page { padding: 16px 12px 28px; } .stats { grid-template-columns: repeat(2, 1fr); } th:nth-child(n+5):nth-child(-n+6), td:nth-child(n+5):nth-child(-n+6) { display: none; } }
+select { background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 13px; padding: 6px 8px; max-width: 300px; }
+input[type='file'] { font-size: 12px; max-width: 240px; }
+.big { font-size: 40px; font-weight: 700; line-height: 1.1; } .range { color: var(--text-dim); font-size: 13px; margin: 4px 0 8px; }
+.params { list-style: none; margin: 0; padding: 0; } .params li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.cp { margin-top: 8px; max-width: 520px; } .out { color: var(--danger); } small { color: var(--text-muted); }
 </style>
