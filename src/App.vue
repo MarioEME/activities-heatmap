@@ -15,6 +15,7 @@ import TrashView from './views/TrashView.vue'
 import TagsView from './views/TagsView.vue'
 import TypesView from './views/TypesView.vue'
 import StatsView from './views/StatsView.vue'
+import PredictView from './views/PredictView.vue'
 import { scheduleEfforts } from './utils/effortsService'
 import ListView from './views/ListView.vue'
 import { isPhone } from './utils/isPhone'
@@ -25,7 +26,7 @@ const authStore = useAuthStore()
 // the browser's back / forward buttons move between tabs. A hash is used because
 // the app is a static site: no server rewrite is needed and the Dropbox sign-in
 // redirect (which ignores the hash) keeps working.
-const SLUGS = { activities: 'feed', list: 'list', heatmap: 'map', stats: 'stats', gear: 'gear', tags: 'tags', types: 'types', trash: 'trash' }
+const SLUGS = { activities: 'feed', list: 'list', heatmap: 'map', stats: 'stats', gear: 'gear', tags: 'tags', types: 'types', predict: 'predict', trash: 'trash' }
 const tabFromHash = () => {
   const slug = window.location.hash.replace(/^#\/?/, '')
   return Object.keys(SLUGS).find((k) => SLUGS[k] === slug) || null
@@ -120,6 +121,7 @@ watch(
         <GearView v-if="tab === 'gear'" />
         <TagsView v-if="tab === 'tags'" />
         <TypesView v-if="tab === 'types'" />
+        <PredictView v-if="tab === 'predict'" />
         <TrashView v-if="tab === 'trash'" />
       </main>
       <FilterPopup v-if="store.filtersOpen" />

@@ -249,9 +249,13 @@ Drop `.gpx`, `.fit`, `.tcx` or Strava `.zip` files into the `import` folder of t
 
 **Metadata sidecar.** A `<name>.json` next to `<name>.fit|gpx|tcx` (same base name) is read together with it and then moved to `import/done`. All fields are optional: `name`, `description`, `type` (e.g. `Run`), `gear` (name; created if new), `tags` (names; created if new), `commute` (boolean). If the activity already exists, nothing is changed.
 
-**Strava → app.** `tools/strava-to-explorer.user.js` is a userscript (Violentmonkey/Tampermonkey, Firefox) that adds a button on a Strava activity page: it downloads the original file and uploads it with the sidecar to `/import`. Put the same Dropbox app key as `src/env.js` in `APP_KEY`; the first use asks you to authorize Dropbox once.
+**Strava → app.** `tools/strava-to-explorer.user.js` is a userscript (Violentmonkey/Tampermonkey, Firefox) that adds a button on a Strava activity page: it downloads the original file and uploads it with the sidecar to `/import`. Put the same Dropbox app key as `src/env.js` in `APP_KEY`; the first use asks you to authorize Dropbox once. Tags: Strava has no free-form tags, so the script reads the edit form of the activity (Commute checkbox and workout type: Race, Long run, Workout) and fills the Tags field with the matching default tag names, which you can edit before sending.
 
 ## Statistics tab
 
 - **Best times by distance** (100 m … 50 km): computed on demand from each activity's original file (timed GPS points, best sliding window, pauses and GPS jumps ignored). Press *Calculate*; only activities not yet calculated are read, and results are cached in IndexedDB. Filtered by sport.
 - **Kilometres per activity + running total** over time, following the active filters.
+
+## Prediction (beta)
+
+The **Prediction** tab is only a client: it asks for the address of a separate, private service (`activities-predictor`, its own repository) and sends it activity *summaries* (duration, distance, climb; never the GPS tracks). The address is asked the first time and kept in the browser. The prediction logic is not in this repository; the contract between both is `GET /health` (`protocol` must match `PROTOCOL` in `src/utils/predictorClient.js`) and `POST /diagnostic`. Chrome may ask for "local network" permission the first time an HTTPS page calls `http://localhost`.

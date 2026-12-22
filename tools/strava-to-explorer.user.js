@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Strava → Explorador (enviar atividade)
 // @namespace    activities-heatmap
-// @version      1.1
+// @version      1.2
 // @description  Na página de uma atividade do Strava, envia o ficheiro original + um ficheiro de metadados (nome, descrição, tipo, equipamento, tags) para a pasta /import da tua Dropbox.
 // @match        https://www.strava.com/activities/*
 // @grant        GM_xmlhttpRequest
@@ -118,6 +118,44 @@ const APP_KEY = 'COLOCA_AQUI_A_CHAVE_DROPBOX'
     return { name, description, gear, type }
   }
 
+  // O Strava não tem tags livres: o que existe é o tipo de treino (Prova, Treino longo, Treino…)
+  // e a caixa "Deslocação". Estão no formulário de edição da atividade (mesma origem, com a tua sessão),
+  // que é mais fiável do que raspar a página. As tags saem com os nomes das tags por defeito do Explorador.
+  const WORKOUT_TAG = [
+    [/race|prova|competi|corrida de rua|wettkampf|course/i, 'Prova'],
+    [/long|longo|longue|lang/i, 'Treino longo'],
+    [/workout|treino|entra[iî]nement|training/i, 'Treino'],
+  ]
+  async function readEdit() {
+    const out = { tags: [], commute: false }
+    try {
+      const r = await fetch(`/activities/${id}/edit`, { credentials: 'include' })
+      if (!r.ok) return out
+      const doc = new DOMParser().parseFromString(await r.text(), 'text/html')
+      const q = (sel) => doc.querySelector(sel)
+      const field = (names) => { for (const n of names) { const el = q(`[name="activity[${n}]"], #activity_${n}`); if (el) return el } return null }
+      const commute = field(['commute'])
+      if (commute && (commute.checked || commute.hasAttribute('checked'))) { out.commute = true; out.tags.push('Deslocação') }
+      const wt = field(['workout_type'])
+      if (wt) {
+        const opt = wt.tagName === 'SELECT' ? (wt.selectedOptions[0] || wt.options[wt.selectedIndex]) : null
+        const label = (opt ? opt.textContent : wt.value || '').trim()
+        const hit = label && WORKOUT_TAG.find(([re]) => re.test(label))
+        if (hit && !/^(default|padr|sem|none|—|-)?$/i.test(label)) out.tags.push(hit[1])
+      }
+      // se algum dia o Strava tiver campo de tags no formulário
+      doc.querySelectorAll('[name*="tag" i]').forEach((el) => {
+        String(el.value || '').split(',').map((x) => x.trim()).filter(Boolean).forEach((x) => out.tags.push(x))
+      })
+      const nm = field(['name']); if (nm && nm.value) out.name = nm.value.trim()
+      const ds = field(['description']); if (ds && (ds.value || ds.textContent)) out.description = (ds.value || ds.textContent).trim()
+      const gr = field(['gear_id'])
+      if (gr && gr.tagName === 'SELECT' && gr.value) out.gear = (gr.selectedOptions[0]?.textContent || '').replace(/\s*\(\s*[\d.,\s]+\s*(?:km|mi|quil[óo]metros|miles)\s*\)\s*$/i, '').trim()
+    } catch (e) { /* melhor esforço */ }
+    out.tags = [...new Set(out.tags)]
+    return out
+  }
+
   // ---------- interface ----------
   const css = document.createElement('style')
   css.textContent = `
@@ -137,10 +175,14 @@ const APP_KEY = 'COLOCA_AQUI_A_CHAVE_DROPBOX'
   document.body.appendChild(btn)
 
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
-  btn.onclick = () => {
+  btn.onclick = async () => {
     const old = document.getElementById('ahx-box')
     if (old) { old.remove(); return }
     const m = readPage()
+    const ed = await readEdit()
+    if (!m.name && ed.name) m.name = ed.name
+    if (!m.description && ed.description) m.description = ed.description
+    if (!m.gear && ed.gear) m.gear = ed.gear
     const box = document.createElement('div')
     box.id = 'ahx-box'
     box.innerHTML = `
@@ -148,7 +190,7 @@ const APP_KEY = 'COLOCA_AQUI_A_CHAVE_DROPBOX'
       <label>Descrição</label><textarea id="ahx-desc" rows="3">${esc(m.description)}</textarea>
       <label>Tipo (ex.: Run, Ride, Hike — vazio = o do ficheiro)</label><input id="ahx-type" value="${esc(m.type)}">
       <label>Equipamento</label><input id="ahx-gear" value="${esc(m.gear)}">
-      <label>Tags (separadas por vírgula)</label><input id="ahx-tags" value="">
+      <label>Tags (separadas por vírgula)</label><input id="ahx-tags" value="${esc(ed.tags.join(', '))}">
       <div class="row"><button id="ahx-go">Enviar</button><button id="ahx-x">Fechar</button></div>
       <div id="ahx-msg"></div>`
     document.body.appendChild(box)
@@ -168,6 +210,7 @@ const APP_KEY = 'COLOCA_AQUI_A_CHAVE_DROPBOX'
           gear: box.querySelector('#ahx-gear').value.trim(),
           tags: box.querySelector('#ahx-tags').value.split(',').map((s) => s.trim()).filter(Boolean),
         }
+        meta.commute = meta.tags.some((x) => /^(desloca|commute)/i.test(x)) || ed.commute
         msg('A enviar para o Dropbox…')
         const token = await accessToken()
         // primeiro os metadados, depois o original: a app só importa quando vê o original
