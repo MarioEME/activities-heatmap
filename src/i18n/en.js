@@ -14,6 +14,7 @@ export default {
     tags: 'Tags',
     types: 'Types',
     predict: 'Prediction',
+    more: 'More',
     trash: 'Trash',
     synced: 'synced {when}',
     restoredTitle: 'Data loaded from Dropbox — {label}',

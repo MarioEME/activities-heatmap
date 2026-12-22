@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import Icon from './Icon.vue'
 import { useActivitiesStore } from '../stores/activities'
 import { useAuthStore } from '../stores/auth'
@@ -19,9 +19,17 @@ const drawerOpen = ref(false) // phones: the tabs live in a side drawer
 function go(item) { emit('update:tab', item); drawerOpen.value = false }
 const userInitial = computed(() => (authStore.user?.name || authStore.user?.email || '?').trim().charAt(0).toUpperCase())
 
-const ALL_ITEMS = ['activities', 'heatmap', 'list', 'stats', 'gear', 'tags', 'types', 'predict', 'trash']
+// The four everyday views stay in the bar; the rest live under "More".
+const MAIN_ITEMS = ['activities', 'heatmap', 'list', 'predict']
+const MORE_ITEMS = ['stats', 'gear', 'tags', 'types', 'trash']
 // the table list is for wide screens only (phones have the feed)
-const items = computed(() => ALL_ITEMS.filter((i) => !(i === 'list' && isPhone.value)))
+const mainItems = computed(() => MAIN_ITEMS.filter((i) => !(i === 'list' && isPhone.value)))
+const moreActive = computed(() => MORE_ITEMS.includes(props.tab))
+const moreOpen = ref(false)
+function goMore(item) { emit('update:tab', item); moreOpen.value = false }
+const onKey = (e) => { if (e.key === 'Escape') moreOpen.value = false }
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 const restoredLabel = computed(() => {
   if (!store.restoredAt) return null
@@ -47,7 +55,9 @@ const restoredLabel = computed(() => {
           <img class="brand-icon" :src="logoUrl" alt="" width="30" height="30" />
           <button class="drawer-close" :aria-label="t('common.close')" @click="drawerOpen = false"><Icon name="close" :size="18" /></button>
         </div>
-        <button v-for="item in items" :key="item" class="drawer-item" :class="{ active: tab === item }" @click="go(item)">
+        <button v-for="item in mainItems" :key="item" class="drawer-item" :class="{ active: tab === item }" @click="go(item)">{{ t('nav.' + item) }}</button>
+        <div class="drawer-label">{{ t('nav.more') }}</div>
+        <button v-for="item in MORE_ITEMS" :key="item" class="drawer-item" :class="{ active: tab === item }" @click="go(item)">
           {{ t('nav.' + item) }}
           <span v-if="item === 'trash' && store.trash.length" class="tab-badge mono">{{ store.trash.length }}</span>
         </button>
@@ -56,15 +66,30 @@ const restoredLabel = computed(() => {
 
     <nav class="tabs">
       <button
-        v-for="item in items"
+        v-for="item in mainItems"
         :key="item"
         class="tab"
         :class="{ active: tab === item }"
         @click="emit('update:tab', item)"
       >
         {{ t('nav.' + item) }}
-        <span v-if="item === 'trash' && store.trash.length" class="tab-badge mono">{{ store.trash.length }}</span>
       </button>
+      <div class="more">
+        <button class="tab" :class="{ active: moreActive }" :aria-expanded="moreOpen" aria-haspopup="menu" @click="moreOpen = !moreOpen">
+          {{ moreActive ? t('nav.' + tab) : t('nav.more') }}
+          <Icon name="chevron-down" :size="14" class="more-caret" />
+          <span v-if="!moreActive && store.trash.length" class="tab-badge mono">{{ store.trash.length }}</span>
+        </button>
+        <template v-if="moreOpen">
+          <div class="more-backdrop" @click="moreOpen = false" />
+          <div class="more-menu" role="menu">
+            <button v-for="item in MORE_ITEMS" :key="item" class="more-item" :class="{ active: tab === item }" role="menuitem" @click="goMore(item)">
+              {{ t('nav.' + item) }}
+              <span v-if="item === 'trash' && store.trash.length" class="tab-badge mono">{{ store.trash.length }}</span>
+            </button>
+          </div>
+        </template>
+      </div>
     </nav>
 
     <div class="meta">
@@ -176,6 +201,23 @@ const restoredLabel = computed(() => {
   background: var(--accent);
   font-weight: 600;
 }
+.more { position: relative; }
+.more .tab { display: inline-flex; align-items: center; gap: 4px; }
+.more-caret { opacity: 0.7; }
+.more-backdrop { position: fixed; inset: 0; z-index: 1190; }
+.more-menu {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 1200; min-width: 190px;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  box-shadow: 0 14px 34px -14px rgba(28, 35, 29, 0.45); padding: 6px; display: flex; flex-direction: column; gap: 2px;
+}
+.more-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; background: transparent; border: none;
+  color: var(--text); font-size: 13px; letter-spacing: 0.04em; text-transform: uppercase; padding: 9px 12px; border-radius: var(--radius-sm); cursor: pointer;
+}
+.more-item:hover { background: var(--surface-alt); }
+.more-item.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.more-item.active .tab-badge { background: var(--on-accent); color: var(--accent-strong); }
+.drawer-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); padding: 14px 12px 4px; }
 .tab-badge {
   display: inline-block;
   background: var(--danger);
