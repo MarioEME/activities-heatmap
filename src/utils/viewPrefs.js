@@ -80,3 +80,6 @@ export function setSelectedColor(c) {
   selectedColor.value = c
   try { localStorage.setItem(SEL_COLOR_KEY, c) } catch (e) { /* ignore */ }
 }
+
+// List tab: show only the activities whose type looks wrong (also set from the Prediction tab)
+export const listOnlySuspicious = ref(false)

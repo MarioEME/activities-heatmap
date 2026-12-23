@@ -6,6 +6,9 @@ import { savedServerUrl, saveServerUrl, normalizeUrl, checkServer, activityFeatu
 import { seriesFromBytes } from '../utils/predictorSeries'
 import { sourceFileExtension } from '../utils/gpxExport'
 import { isPaceSport } from '../utils/sport'
+import { checkActivity } from '../utils/suspicious'
+import { listOnlySuspicious } from '../utils/viewPrefs'
+import { isPhone } from '../utils/isPhone'
 
 const store = useActivitiesStore()
 
@@ -61,6 +64,13 @@ async function onRoutePick() {
   if (bytes) await loadRouteBytes(bytes, sourceFileExtension(a.sourceFile), a.name)
   else { route.value = null; routeErr.value = t('predict.errRoute') }
 }
+// activities in the window whose type looks wrong would pollute the model: say so and offer the List
+const suspiciousInWindow = computed(() => {
+  const maxAge = Number(windowMonths.value) * 30.4375 * 86400000, now = Date.now()
+  return store.activities.filter((a) => a.date && now - new Date(a.date).getTime() <= maxAge && checkActivity(a).reasons.length).length
+})
+function openList() { listOnlySuspicious.value = true; window.location.hash = '#/list' }
+
 const routeKm = computed(() => (route.value ? route.value.d[route.value.d.length - 1] / 1000 : 0))
 const routeGain = computed(() => {
   if (!route.value) return 0
@@ -172,6 +182,11 @@ const warnText = (w) => {
       <button class="btn" @click="askServer = true">{{ t('predict.server') }}</button>
     </div>
     <p class="hint">{{ t('predict.intro') }}</p>
+
+    <p v-if="suspiciousInWindow" class="warns strange-note">
+      {{ t('predict.suspicious', { n: suspiciousInWindow }) }}
+      <button v-if="!isPhone" class="link" @click="openList">{{ t('predict.reviewTypes') }}</button>
+    </p>
 
     <section class="card form">
       <h3>{{ t('predict.route') }}</h3>
@@ -347,6 +362,7 @@ th { text-align: left; font-weight: 600; color: var(--text-muted); font-size: 11
 @media (max-width: 720px) { .predict-page { padding: 16px 12px 28px; } .stats { grid-template-columns: repeat(2, 1fr); } th:nth-child(n+5):nth-child(-n+6), td:nth-child(n+5):nth-child(-n+6) { display: none; } }
 select { background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 13px; padding: 6px 8px; max-width: 300px; }
 input[type='file'] { font-size: 12px; max-width: 240px; }
+.strange-note { list-style: none; padding-left: 14px; }
 .big { font-size: 40px; font-weight: 700; line-height: 1.1; } .range { color: var(--text-dim); font-size: 13px; margin: 4px 0 8px; }
 .params { list-style: none; margin: 0; padding: 0; } .params li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-top: 1px solid var(--border); font-size: 13px; }
 .cp { margin-top: 8px; max-width: 520px; } .out { color: var(--danger); } small { color: var(--text-muted); }

@@ -627,6 +627,37 @@ export const useActivitiesStore = defineStore('activities', {
       await this._syncAfterLocalEdit()
     },
 
+    // Bulk / inline edit of the type and tags of several activities at once.
+    //   patch: { type?: string, addTags?: id[], removeTags?: id[] }
+    // The change shows immediately; the cloud copy is saved once, shortly after the
+    // last edit (so a run of quick edits in the list doesn't upload the index each time).
+    async updateActivities(ids, { type, addTags, removeTags } = {}) {
+      const set = new Set(ids)
+      let typeName = null
+      if (type && String(type).trim()) {
+        let def = this._findType(type)
+        if (!def) { def = { name: String(type).trim().slice(0, 60), aliases: [] }; this.typeDefs.push(def) }
+        typeName = def.name
+      }
+      const okTag = (id) => this.tagDefs.some((d) => d.id === id)
+      const add = (addTags || []).filter(okTag)
+      const rem = removeTags || []
+      this.activities = this.activities.map((a) => {
+        if (!set.has(a.id)) return a
+        const next = { ...a }
+        if (typeName) next.type = typeName
+        if (add.length || rem.length) {
+          const tags = new Set(a.tags || [])
+          add.forEach((x) => tags.add(x)); rem.forEach((x) => tags.delete(x))
+          next.tags = [...tags]
+        }
+        return next
+      })
+      if (typeName) this.scheduleHeatmapRebuild()
+      clearTimeout(this._editSyncTimer)
+      this._editSyncTimer = setTimeout(() => { this._syncAfterLocalEdit() }, 1500)
+    },
+
     // "Removes" an activity by moving it into the recycle bin (this.trash)
     // rather than deleting it outright — recoverable from the "Reciclagem"
     // tab until the person restores it (there's no hard-delete anywhere
