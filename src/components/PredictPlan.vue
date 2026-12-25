@@ -13,6 +13,7 @@ const warn = (w) => {
     case 'no-aid-fluid': return t('plan.wNoAid', { need: w.need, cap: w.capacity })
     case 'drink-concentration': return t('plan.wDrink', { g: w.gPer500 })
     case 'carbs-very-high': return t('plan.wVeryHigh', { n: w.carbsH })
+    case 'aid-near-finish': return t('plan.wNearFinish', { km: kmf(w.km), min: w.remainingMin })
     case 'carbs-gut': return t('plan.wGut', { n: w.carbsH })
     default: return w.code
   }
@@ -22,7 +23,7 @@ const kindLabel = (k) => t('plan.k_' + k)
 
 <template>
   <div class="plan">
-    <p class="hint">{{ t('plan.type') }}: <b>{{ t('plan.type_' + plan.raceType) }}</b> · {{ t('plan.every', { n: plan.rates.intervalMin }) }}</p>
+    <p class="hint">{{ t('plan.type') }}: <b>{{ t('plan.type_' + plan.raceType) }}</b> · {{ t('plan.every', { n: plan.rates.intervalMin }) }} · {{ plan.solids ? t('plan.withSolids') : t('plan.gelsOnly') }}</p>
     <section class="tiles">
       <div class="tile"><b class="mono">{{ plan.rates.carbsPerHour }}</b><span>{{ t('plan.carbsH') }}</span></div>
       <div class="tile"><b class="mono">{{ plan.rates.fluidPerHour }}</b><span>{{ t('plan.fluidH') }}</span></div>

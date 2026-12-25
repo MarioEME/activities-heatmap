@@ -210,6 +210,8 @@ export default {
     drinkHint: 'Bebida: {g} g/h de hidratos (~{c} g por 500 ml).', items: 'Gel = {gel} g, porção sólida = {food} g de hidratos.',
     timeline: 'Cronograma', k_gel: 'Gel', k_food: 'Comida sólida', k_station: 'Comer no posto', caffeine: 'Cafeína', noEvents: 'Prova demasiado curta para tomas sólidas.',
     disclaimer: 'Valores de referência de nutrição desportiva geral, não calibrados para ti nem aconselhamento médico. Testa tudo nos treinos longos antes da prova.',
+    solids: 'Comida sólida', yes: 'sim', no: 'não', withSolids: 'com sólidos', gelsOnly: 'só géis e bebida',
+    wNearFinish: 'O posto do km {km} fica a ~{min} min da meta: não compensa comer lá (os hidratos não chegavam a ser absorvidos). Só pares se precisares mesmo de água; o tempo parado conta na previsão.',
     wLegFluid: 'Entre o km {a} e o km {b} precisas de ~{need} ml, mais do que levas ({cap} ml).',
     wNoWater: 'O posto do km {km} não tem água assinalada: confirma o reabastecimento.',
     wNoAid: 'Sem postos, o total de ~{need} ml excede o que levas ({cap} ml).',

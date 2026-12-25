@@ -46,7 +46,7 @@ function loadForm() { try { return JSON.parse(localStorage.getItem(FORM_KEY) || 
 const saved = loadForm()
 const aid = ref(Array.isArray(saved.aid) ? saved.aid : [])
 const raceType = ref(saved.raceType || 'auto')
-const athlete = ref({ weightKg: '', carbsPerHour: '', fluidPerHour: '', sodiumPerHour: '', gelCarbsG: '', foodCarbsG: '', bottleMl: '', caffeineMgPerKg: '', ...(saved.athlete || {}) })
+const athlete = ref({ weightKg: '', carbsPerHour: '', fluidPerHour: '', sodiumPerHour: '', gelCarbsG: '', foodCarbsG: '', bottleMl: '', caffeineMgPerKg: '', solids: 'auto', ...(saved.athlete || {}) })
 watch([aid, raceType, athlete], () => { try { localStorage.setItem(FORM_KEY, JSON.stringify({ aid: aid.value, raceType: raceType.value, athlete: athlete.value })) } catch (e) { /* ignore */ } }, { deep: true })
 const aidPaste = ref(''), showPaste = ref(false)
 function addAid() { const last = aid.value[aid.value.length - 1]; aid.value.push({ km: last ? Math.round((Number(last.km) + 10) * 10) / 10 : 10, minutes: 3, name: '', water: true, food: false }) }
@@ -263,6 +263,9 @@ const warnText = (w) => {
           <label>{{ t('plan.gelG') }}<input type="number" min="0" v-model.number="athlete.gelCarbsG" placeholder="25" /></label>
           <label>{{ t('plan.foodG') }}<input type="number" min="0" v-model.number="athlete.foodCarbsG" placeholder="30" /></label>
           <label>{{ t('plan.bottle') }}<input type="number" min="0" v-model.number="athlete.bottleMl" placeholder="1000" /></label>
+          <label>{{ t('plan.solids') }}
+            <select v-model="athlete.solids"><option value="auto">{{ t('plan.auto') }}</option><option value="yes">{{ t('plan.yes') }}</option><option value="no">{{ t('plan.no') }}</option></select>
+          </label>
           <label>{{ t('plan.caffeineKg') }}<input type="number" min="0" max="6" step="0.5" v-model.number="athlete.caffeineMgPerKg" placeholder="0" /></label>
         </div>
       </details>

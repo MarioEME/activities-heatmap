@@ -210,6 +210,8 @@ export default {
     drinkHint: 'Drink: {g} g/h of carbs (~{c} g per 500 ml).', items: 'Gel = {gel} g, solid portion = {food} g of carbs.',
     timeline: 'Timeline', k_gel: 'Gel', k_food: 'Solid food', k_station: 'Eat at the station', caffeine: 'Caffeine', noEvents: 'Race too short for solid intakes.',
     disclaimer: 'Reference values from general sports nutrition, not calibrated to you and not medical advice. Test everything in long training sessions before race day.',
+    solids: 'Solid food', yes: 'yes', no: 'no', withSolids: 'with solids', gelsOnly: 'gels and drink only',
+    wNearFinish: 'The station at km {km} is ~{min} min from the finish: eating there is pointless (the carbs would not be absorbed). Only stop if you really need water; the stopped time counts in the prediction.',
     wLegFluid: 'Between km {a} and km {b} you need ~{need} ml, more than you carry ({cap} ml).',
     wNoWater: 'The station at km {km} has no water marked: check the refill.',
     wNoAid: 'With no stations, the total of ~{need} ml exceeds what you carry ({cap} ml).',
