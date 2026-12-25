@@ -11,11 +11,12 @@ function hav(a, b) {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(x)))
 }
 
-// -> { d: number[], e: number[], t: number[] | null } or null (no altitude / too short)
-export async function seriesFromBytes(bytes, ext, { withTime = true, vmax = 12 } = {}) {
+// -> { d, e, t, ll } (ll = [lat, lon] per point, only when asked; it stays in the browser)
+// or null or null (no altitude / too short)
+export async function seriesFromBytes(bytes, ext, { withTime = true, vmax = 12, coords = false } = {}) {
   const segments = await readSegments(bytes, ext)
   if (!segments) return null
-  const d = [], e = [], t = []
+  const d = [], e = [], t = [], ll = []
   let dist = 0, lastKept = -Infinity, prev = null, prevT = null, t0 = null, withEle = 0, total = 0
   for (const seg of segments) {
     prev = null
@@ -38,11 +39,12 @@ export async function seriesFromBytes(bytes, ext, { withTime = true, vmax = 12 }
       if (dist - lastKept >= 50 || !d.length) {
         d.push(Math.round(dist)); e.push(Math.round(p.ele * 10) / 10)
         if (withTime) t.push(Math.round(tm - t0))
+        if (coords) ll.push([Math.round(p.lat * 1e5) / 1e5, Math.round(p.lon * 1e5) / 1e5])
         lastKept = dist
       }
       prev = p; prevT = tm
     }
   }
   if (d.length < 12 || withEle < total * 0.5 || dist < 1500) return null
-  return { d, e, t: withTime ? t : null }
+  return { d, e, t: withTime ? t : null, ll: coords ? ll : null }
 }

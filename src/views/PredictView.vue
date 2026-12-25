@@ -1,9 +1,13 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useActivitiesStore } from '../stores/activities'
 import { t } from '../i18n'
 import { savedServerUrl, saveServerUrl, normalizeUrl, checkServer, activityFeatures, runPredict, runBacktest } from '../utils/predictorClient'
 import { seriesFromBytes } from '../utils/predictorSeries'
+import PredictMap from '../components/PredictMap.vue'
+import PredictChart from '../components/PredictChart.vue'
+import PredictPlan from '../components/PredictPlan.vue'
+import { parseAid, hm as hhmmShort, paceStr } from '../utils/predictGeo'
 import { sourceFileExtension } from '../utils/gpxExport'
 import { isPaceSport } from '../utils/sport'
 import { checkActivity } from '../utils/suspicious'
@@ -35,7 +39,21 @@ onMounted(async () => { if (serverUrl.value) await connect(serverUrl.value); els
 const routeName = ref(''), route = ref(null) // { d, e } (metres) — no coordinates are kept
 const routeSource = ref('') // activity id chosen in the list
 const routeErr = ref('')
-const stopEvery = ref(10), stopMin = ref(3), tempC = ref('')
+const tempC = ref('')
+// aid stations: replace the old "stop every X km". Each: { km, minutes, name, water, food }
+const FORM_KEY = 'ah-predict-form'
+function loadForm() { try { return JSON.parse(localStorage.getItem(FORM_KEY) || '{}') } catch (e) { return {} } }
+const saved = loadForm()
+const aid = ref(Array.isArray(saved.aid) ? saved.aid : [])
+const raceType = ref(saved.raceType || 'auto')
+const athlete = ref({ weightKg: '', carbsPerHour: '', fluidPerHour: '', sodiumPerHour: '', gelCarbsG: '', foodCarbsG: '', bottleMl: '', caffeineMgPerKg: '', ...(saved.athlete || {}) })
+watch([aid, raceType, athlete], () => { try { localStorage.setItem(FORM_KEY, JSON.stringify({ aid: aid.value, raceType: raceType.value, athlete: athlete.value })) } catch (e) { /* ignore */ } }, { deep: true })
+const aidPaste = ref(''), showPaste = ref(false)
+function addAid() { const last = aid.value[aid.value.length - 1]; aid.value.push({ km: last ? Math.round((Number(last.km) + 10) * 10) / 10 : 10, minutes: 3, name: '', water: true, food: false }) }
+function removeAid(i) { aid.value.splice(i, 1) }
+function applyPaste() { const rows = parseAid(aidPaste.value); if (rows.length) { aid.value = rows; showPaste.value = false; aidPaste.value = '' } }
+const validAid = computed(() => aid.value.filter((a) => Number(a.km) > 0).map((a) => ({ km: Number(a.km), minutes: Number(a.minutes) || 0, name: a.name || '', water: a.water !== false, food: !!a.food })).sort((x, y) => x.km - y.km))
+const hoverM = ref(null), tab = ref('activity')
 const types = ref([]) // empty = all
 const windowMonths = ref(36), halfLife = ref(12), maxDetailed = ref(60)
 const excludedIds = ref([]), includeIds = ref([])
@@ -46,9 +64,10 @@ const routeChoices = computed(() => store.activities.filter((a) => a.hasTrack &&
 
 async function loadRouteBytes(bytes, ext, name) {
   routeErr.value = ''
-  const ser = await seriesFromBytes(bytes, ext, { withTime: false })
-  if (!ser) { route.value = null; routeErr.value = t('predict.errRoute'); return }
-  route.value = { d: ser.d, e: ser.e }; routeName.value = name
+  const ser = await seriesFromBytes(bytes, ext, { withTime: false, coords: true })
+  if (!ser) { route.value = null; prediction.value = null; routeErr.value = t('predict.errRoute'); return }
+  prediction.value = null; hoverM.value = null
+  route.value = { d: ser.d, e: ser.e, ll: ser.ll }; routeName.value = name // ll stays in the browser
 }
 async function onRouteFile(ev) {
   const f = ev.target.files?.[0]; ev.target.value = ''
@@ -72,6 +91,7 @@ const suspiciousInWindow = computed(() => {
 function openList() { listOnlySuspicious.value = true; window.location.hash = '#/list' }
 
 const routeKm = computed(() => (route.value ? route.value.d[route.value.d.length - 1] / 1000 : 0))
+const routeLoss = computed(() => { if (!route.value) return 0; let g = 0, last = route.value.e[0]; for (const x of route.value.e) { if (Math.abs(x - last) >= 3) { if (x < last) g += last - x; last = x } } return g })
 const routeGain = computed(() => {
   if (!route.value) return 0
   let g = 0, last = route.value.e[0]
@@ -117,8 +137,8 @@ async function run() {
     const activities = await withSeries()
     progress.value = t('predict.computing')
     const out = await runPredict(serverUrl.value, {
-      activities, route: route.value, settings: settingsPayload(),
-      stops: { everyKm: Number(stopEvery.value) || 0, minutes: Number(stopMin.value) || 0 },
+      activities, route: { d: route.value.d, e: route.value.e }, settings: settingsPayload(),
+      aid: validAid.value, raceType: raceType.value === 'auto' ? null : raceType.value, athlete: athlete.value,
       conditions: { tempC: tempC.value === '' ? null : Number(tempC.value) },
     })
     prediction.value = out.error ? null : out
@@ -188,6 +208,8 @@ const warnText = (w) => {
       <button v-if="!isPhone" class="link" @click="openList">{{ t('predict.reviewTypes') }}</button>
     </p>
 
+    <div class="cols">
+    <div class="left">
     <section class="card form">
       <h3>{{ t('predict.route') }}</h3>
       <div class="row">
@@ -201,12 +223,47 @@ const warnText = (w) => {
       </div>
       <p v-if="route" class="hint"><b>{{ routeName }}</b> · {{ routeKm.toFixed(1) }} km · D+ {{ Math.round(routeGain) }} m</p>
       <p v-if="routeErr" class="err">{{ routeErr }}</p>
+      <h3>{{ t('predict.aidTitle') }}</h3>
+      <p class="hint">{{ t('predict.aidHint') }}</p>
+      <div v-for="(a, i) in aid" :key="i" class="aidrow">
+        <label>km<input type="number" min="0" step="0.1" v-model.number="a.km" /></label>
+        <label>{{ t('predict.aidMin') }}<input type="number" min="0" step="0.5" v-model.number="a.minutes" /></label>
+        <label class="nmf">{{ t('predict.aidName') }}<input type="text" v-model="a.name" :placeholder="t('predict.aid')" /></label>
+        <label class="ck"><input type="checkbox" v-model="a.water" />{{ t('predict.aidWater') }}</label>
+        <label class="ck"><input type="checkbox" v-model="a.food" />{{ t('predict.aidFood') }}</label>
+        <button class="link" :title="t('common.remove')" @click="removeAid(i)">✕</button>
+      </div>
+      <div class="row">
+        <button class="btn" @click="addAid">+ {{ t('predict.aidAdd') }}</button>
+        <button class="btn" @click="showPaste = !showPaste">{{ t('predict.aidPaste') }}</button>
+      </div>
+      <div v-if="showPaste" class="paste">
+        <textarea v-model="aidPaste" rows="5" spellcheck="false" :placeholder="t('predict.aidPastePh')"></textarea>
+        <button class="btn" @click="applyPaste">{{ t('predict.aidApply') }}</button>
+      </div>
       <h3>{{ t('predict.conditions') }}</h3>
       <div class="row">
-        <label>{{ t('predict.stopEvery') }}<input type="number" min="0" v-model.number="stopEvery" /></label>
-        <label>{{ t('predict.stopMin') }}<input type="number" min="0" v-model.number="stopMin" /></label>
         <label>{{ t('predict.temp') }}<input type="number" v-model="tempC" placeholder="—" /></label>
+        <label>{{ t('plan.raceType') }}
+          <select v-model="raceType"><option value="auto">{{ t('plan.auto') }}</option><option value="road">{{ t('plan.type_road') }}</option><option value="trail">{{ t('plan.type_trail') }}</option><option value="ultra">{{ t('plan.type_ultra') }}</option></select>
+        </label>
+        <label>{{ t('plan.weight') }}<input type="number" min="30" v-model.number="athlete.weightKg" placeholder="70" /></label>
       </div>
+      <details class="nut">
+        <summary>{{ t('plan.advanced') }}</summary>
+        <p class="hint">{{ t('plan.advancedHint') }}</p>
+        <div class="row">
+          <label>{{ t('plan.carbsH') }}<input type="number" min="0" v-model.number="athlete.carbsPerHour" placeholder="auto" /></label>
+          <label>{{ t('plan.fluidH') }}<input type="number" min="0" v-model.number="athlete.fluidPerHour" placeholder="auto" /></label>
+          <label>{{ t('plan.sodiumH') }}<input type="number" min="0" v-model.number="athlete.sodiumPerHour" placeholder="auto" /></label>
+        </div>
+        <div class="row">
+          <label>{{ t('plan.gelG') }}<input type="number" min="0" v-model.number="athlete.gelCarbsG" placeholder="25" /></label>
+          <label>{{ t('plan.foodG') }}<input type="number" min="0" v-model.number="athlete.foodCarbsG" placeholder="30" /></label>
+          <label>{{ t('plan.bottle') }}<input type="number" min="0" v-model.number="athlete.bottleMl" placeholder="1000" /></label>
+          <label>{{ t('plan.caffeineKg') }}<input type="number" min="0" max="6" step="0.5" v-model.number="athlete.caffeineMgPerKg" placeholder="0" /></label>
+        </div>
+      </details>
       <div class="row types">
         <span class="lbl">{{ t('predict.types') }}</span>
         <button class="chip" :class="{ on: !types.length }" @click="types = []">{{ t('predict.allTypes') }}</button>
@@ -304,6 +361,36 @@ const warnText = (w) => {
       <p class="hint">{{ t('predict.noteTime') }}</p>
     </template>
 
+    </div>
+
+    <div class="right">
+      <div class="mapbox"><PredictMap :route="route" :trace="prediction?.trace || null" :stations="prediction ? validAid : []" :hover="hoverM" /></div>
+      <section v-if="route" class="card panel">
+        <div class="tabs">
+          <button :class="{ on: tab === 'activity' }" @click="tab = 'activity'">{{ t('predict.tabActivity') }}</button>
+          <button v-if="prediction?.plan" :class="{ on: tab === 'plan' }" @click="tab = 'plan'">{{ t('predict.tabPlan') }}</button>
+        </div>
+        <template v-if="tab === 'activity' || !prediction?.plan">
+          <p class="pname"><b>{{ prediction ? t('predict.predicted') : '' }} {{ routeName }}</b></p>
+          <div class="astats">
+            <div><b class="mono">{{ routeKm.toFixed(1) }}</b><span>km</span></div>
+            <div><b class="mono">{{ Math.round(routeGain) }}</b><span>D+ m</span></div>
+            <div><b class="mono">{{ Math.round(routeLoss) }}</b><span>D− m</span></div>
+            <template v-if="prediction">
+              <div><b class="mono">{{ hhmm(prediction.time.p50) }}</b><span>{{ t('predict.time') }}</span></div>
+              <div><b class="mono">{{ pace(prediction.time.p50, prediction.route.distanceKm) }}</b><span>/km</span></div>
+              <div><b class="mono">{{ pace(prediction.time.p50 - prediction.time.stopS, prediction.route.distanceKm) }}</b><span>/km {{ t('predict.moving') }}</span></div>
+              <div><b class="mono sm">{{ hhmm(prediction.time.p10) }}–{{ hhmm(prediction.time.p90) }}</b><span>{{ t('predict.range') }}</span></div>
+              <div><b class="mono">{{ hhmm(prediction.time.stopS) }}</b><span>{{ t('predict.stops') }}</span></div>
+            </template>
+          </div>
+          <PredictChart :route="route" :trace="prediction?.trace || null" :stations="prediction ? validAid : []" :hover="hoverM" @hover="hoverM = $event" />
+        </template>
+        <PredictPlan v-else :plan="prediction.plan" />
+      </section>
+    </div>
+    </div>
+
     <div v-if="askServer" class="modal" @click.self="askServer = false">
       <form class="dialog" @submit.prevent="connect(urlDraft)">
         <h3>{{ t('predict.askServer') }}</h3>
@@ -321,7 +408,22 @@ const warnText = (w) => {
 </template>
 
 <style scoped>
-.predict-page { flex: 1; min-width: 0; padding: 24px 32px 40px; max-width: 900px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+.predict-page { flex: 1; min-width: 0; padding: 20px 24px 40px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+.cols { display: grid; grid-template-columns: minmax(340px, 460px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.left, .right { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.mapbox { height: 440px; }
+.tabs { display: flex; gap: 4px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
+.tabs button { background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-dim); font: inherit; font-size: 13px; padding: 6px 12px; cursor: pointer; }
+.tabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.pname { margin: 0 0 8px; font-size: 13px; }
+.astats { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.astats div { display: flex; flex-direction: column; gap: 1px; } .astats b { font-size: 19px; } .astats b.sm { font-size: 14px; line-height: 25px; } .astats span { font-size: 11px; color: var(--text-muted); }
+.aidrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed var(--border); }
+.aidrow input[type='number'] { width: 70px; } .aidrow .nmf { flex: 1; min-width: 110px; } .aidrow .nmf input { width: 100%; box-sizing: border-box; }
+label.ck { flex-direction: row; align-items: center; gap: 4px; padding-bottom: 6px; }
+.paste { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; margin: 6px 0; } .paste textarea { width: 100%; box-sizing: border-box; background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: 12.5px ui-monospace, monospace; padding: 6px 8px; }
+.nut { margin: 8px 0; font-size: 13px; } .nut summary { cursor: pointer; color: var(--text-dim); margin-bottom: 6px; }
+@media (max-width: 1000px) { .cols { grid-template-columns: minmax(0, 1fr); } .mapbox { height: 320px; } }
 .toolbar { display: flex; align-items: center; gap: 12px; }
 .toolbar h2 { font-size: 22px; margin: 0; }
 .spacer { flex: 1; }

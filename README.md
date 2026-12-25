@@ -256,6 +256,6 @@ Drop `.gpx`, `.fit`, `.tcx` or Strava `.zip` files into the `import` folder of t
 - **Best times by distance** (100 m … 50 km): computed on demand from each activity's original file (timed GPS points, best sliding window, pauses and GPS jumps ignored). Press *Calculate*; only activities not yet calculated are read, and results are cached in IndexedDB. Filtered by sport.
 - **Kilometres per activity + running total** over time, following the active filters.
 
-## Prediction (beta)
+## Prediction and race plan (beta)
 
 The **Prediction** tab is only a client: it asks for the address of a separate, private service (`activities-predictor`, its own repository). It loads a route (file or one of your activities), reads the most recent activities from their original files and sends the service only compact series (cumulative distance, altitude, elapsed time; no coordinates) and activity summaries, never the GPS tracks. The address is asked the first time and kept in the browser. The prediction logic is not in this repository; the contract is `GET /health` (`protocol` must match `PROTOCOL` in `src/utils/predictorClient.js`), `POST /predict` and `POST /backtest`. Chrome may ask for "local network" permission the first time an HTTPS page calls `http://localhost`.

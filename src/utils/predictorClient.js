@@ -2,7 +2,7 @@
 // The address is asked once and kept in the browser. Only activity summaries
 // (duration, distance, climb...) are sent, never the GPS tracks.
 const KEY = 'ah-predictor-url'
-export const PROTOCOL = 2
+export const PROTOCOL = 3
 
 export function savedServerUrl() {
   try { return localStorage.getItem(KEY) || '' } catch (e) { return '' }
