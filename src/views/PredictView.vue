@@ -53,6 +53,7 @@ function addAid() { const last = aid.value[aid.value.length - 1]; aid.value.push
 function removeAid(i) { aid.value.splice(i, 1) }
 function applyPaste() { const rows = parseAid(aidPaste.value); if (rows.length) { aid.value = rows; showPaste.value = false; aidPaste.value = '' } }
 const validAid = computed(() => aid.value.filter((a) => Number(a.km) > 0).map((a) => ({ km: Number(a.km), minutes: Number(a.minutes) || 0, name: a.name || '', water: a.water !== false, food: !!a.food })).sort((x, y) => x.km - y.km))
+const showInfo = ref(false)
 const hoverM = ref(null), tab = ref('activity')
 const types = ref([]) // empty = all
 const windowMonths = ref(36), halfLife = ref(12), maxDetailed = ref(60)
@@ -197,19 +198,20 @@ const warnText = (w) => {
   <div class="predict-page">
     <div class="toolbar">
       <h2>{{ t('nav.predict') }} <span class="beta mono">{{ t('predict.beta') }}</span></h2>
+      <span class="info" tabindex="0" :title="t('predict.intro')" @click="showInfo = !showInfo">ⓘ</span>
       <span class="spacer"></span>
       <span class="conn mono" :class="{ on: online }">{{ online ? t('predict.connected') : t('predict.offline') }}</span>
       <button class="btn" @click="askServer = true">{{ t('predict.server') }}</button>
     </div>
-    <p class="hint">{{ t('predict.intro') }}</p>
+    <p v-if="showInfo" class="hint">{{ t('predict.intro') }}</p>
 
+
+    <div class="cols">
+    <div class="left">
     <p v-if="suspiciousInWindow" class="warns strange-note">
       {{ t('predict.suspicious', { n: suspiciousInWindow }) }}
       <button v-if="!isPhone" class="link" @click="openList">{{ t('predict.reviewTypes') }}</button>
     </p>
-
-    <div class="cols">
-    <div class="left">
     <section class="card form">
       <h3>{{ t('predict.route') }}</h3>
       <div class="row">
@@ -336,12 +338,13 @@ const warnText = (w) => {
 
       <section class="card">
         <h3>{{ t('predict.contributors') }}</h3>
-        <table>
-          <thead><tr><th>{{ t('predict.colName') }}</th><th class="n">h</th><th class="n">km</th><th class="n">D+</th><th class="n">{{ t('predict.similarity') }}</th><th class="n">{{ t('predict.age') }}</th><th class="n">{{ t('predict.weight') }}</th><th></th></tr></thead>
-          <tbody>
-            <tr v-for="r in result.contributors" :key="r.id">
-              <td class="nm">{{ r.name }}<small class="mono">{{ r.date }}{{ r.forced ? ' ✱' : '' }}</small></td>
-              <td class="n mono">{{ h1(r.hours) }}</td><td class="n mono">{{ h1(r.distanceKm) }}</td><td class="n mono">{{ r.elevationGain != null ? Math.round(r.elevationGain) : '–' }}</td>
+        <table class="contrib">
+          <thead><tr><th>{{ t('predict.colDate') }}</th><th class="n"></th><th class="n">km</th><th class="n">D+</th><th class="n">{{ t('predict.similarity') }}</th><th class="n">{{ t('predict.age') }}</th><th class="n">{{ t('predict.weight') }}</th><th></th></tr></thead>
+          <tbody v-for="r in result.contributors" :key="r.id">
+            <tr class="ttl"><td colspan="8" :title="r.name">{{ r.name }}</td></tr>
+            <tr class="dat">
+              <td class="mono">{{ r.date }}{{ r.forced ? ' ✱' : '' }}</td>
+              <td class="n mono">{{ h1(r.hours) }}h</td><td class="n mono">{{ h1(r.distanceKm) }}</td><td class="n mono">{{ r.elevationGain != null ? Math.round(r.elevationGain) : '–' }}</td>
               <td class="n mono">{{ pct(r.similarity) }}%</td><td class="n mono">{{ pct(r.age) }}%</td><td class="n mono"><b>{{ r.weight.toFixed(2) }}</b></td>
               <td><button class="link" @click="exclude(r.id)">{{ t('predict.exclude') }}</button></td>
             </tr>
@@ -408,22 +411,27 @@ const warnText = (w) => {
 </template>
 
 <style scoped>
-.predict-page { flex: 1; min-width: 0; padding: 20px 24px 40px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
-.cols { display: grid; grid-template-columns: minmax(340px, 460px) minmax(0, 1fr); gap: 16px; align-items: start; }
-.left, .right { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.mapbox { height: 440px; }
-.tabs { display: flex; gap: 4px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
+.predict-page { flex: 1; min-width: 0; min-height: 0; height: calc(100vh - var(--navbar-h)); padding: 14px 20px 16px; overflow: hidden; display: flex; flex-direction: column; gap: 10px; }
+.info { cursor: help; font-size: 17px; color: var(--text-muted); } .info:hover { color: var(--text); }
+.cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(340px, 460px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; }
+.left, .right { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; }
+.left { overflow-y: auto; padding-right: 6px; }
+.mapbox { flex: 1; min-height: 200px; }
+.panel { flex: none; max-height: 52%; overflow-y: auto; padding: 8px 12px; }
+.tabs { display: flex; gap: 4px; margin-bottom: 6px; border-bottom: 1px solid var(--border); }
 .tabs button { background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-dim); font: inherit; font-size: 13px; padding: 6px 12px; cursor: pointer; }
 .tabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .pname { margin: 0 0 8px; font-size: 13px; }
-.astats { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin-bottom: 10px; }
-.astats div { display: flex; flex-direction: column; gap: 1px; } .astats b { font-size: 19px; } .astats b.sm { font-size: 14px; line-height: 25px; } .astats span { font-size: 11px; color: var(--text-muted); }
+.astats { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 4px 8px; margin-bottom: 4px; }
+.astats div { display: flex; flex-direction: column; gap: 1px; } .astats b { font-size: 16px; } .astats b.sm { font-size: 14px; line-height: 25px; } .astats span { font-size: 11px; color: var(--text-muted); }
 .aidrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed var(--border); }
 .aidrow input[type='number'] { width: 70px; } .aidrow .nmf { flex: 1; min-width: 110px; } .aidrow .nmf input { width: 100%; box-sizing: border-box; }
 label.ck { flex-direction: row; align-items: center; gap: 4px; padding-bottom: 6px; }
 .paste { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; margin: 6px 0; } .paste textarea { width: 100%; box-sizing: border-box; background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: 12.5px ui-monospace, monospace; padding: 6px 8px; }
+.contrib .ttl td { padding: 7px 6px 0; border-top: 1px solid var(--border); font-size: 12.5px; max-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.contrib .dat td { padding: 1px 6px 6px; border-top: none; color: var(--text-dim); }
 .nut { margin: 8px 0; font-size: 13px; } .nut summary { cursor: pointer; color: var(--text-dim); margin-bottom: 6px; }
-@media (max-width: 1000px) { .cols { grid-template-columns: minmax(0, 1fr); } .mapbox { height: 320px; } }
+@media (max-width: 1000px) { .predict-page { overflow-y: auto; height: auto; } .cols { display: flex; flex-direction: column; } .left { overflow: visible; padding: 0; } .mapbox { flex: none; height: 320px; } .panel { max-height: none; } }
 .toolbar { display: flex; align-items: center; gap: 12px; }
 .toolbar h2 { font-size: 22px; margin: 0; }
 .spacer { flex: 1; }
@@ -461,7 +469,7 @@ th { text-align: left; font-weight: 600; color: var(--text-muted); font-size: 11
 .modal { position: fixed; inset: 0; background: #0007; display: flex; align-items: center; justify-content: center; z-index: 3000; padding: 16px; }
 .dialog { background: var(--panel-bg, var(--surface)); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px; width: 420px; max-width: 100%; box-shadow: var(--shadow); }
 .dialog h3 { margin: 0 0 6px; }
-@media (max-width: 720px) { .predict-page { padding: 16px 12px 28px; } .stats { grid-template-columns: repeat(2, 1fr); } th:nth-child(n+5):nth-child(-n+6), td:nth-child(n+5):nth-child(-n+6) { display: none; } }
+@media (max-width: 720px) { .predict-page { padding: 12px 12px 24px; } .stats { grid-template-columns: repeat(2, 1fr); } th:nth-child(n+5):nth-child(-n+6), td:nth-child(n+5):nth-child(-n+6) { display: none; } }
 select { background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 13px; padding: 6px 8px; max-width: 300px; }
 input[type='file'] { font-size: 12px; max-width: 240px; }
 .strange-note { list-style: none; padding-left: 14px; }

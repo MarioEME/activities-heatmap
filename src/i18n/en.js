@@ -13,7 +13,7 @@ export default {
     gear: 'Gear',
     tags: 'Tags',
     types: 'Types',
-    predict: 'Prediction',
+    predict: 'Race plan',
     more: 'More',
     trash: 'Trash',
     synced: 'synced {when}',
@@ -198,7 +198,7 @@ export default {
     aidMin: 'min stopped', aidName: 'Name', aidWater: 'water', aidFood: 'food', aidAdd: 'Station', aidPaste: 'Paste list', aidApply: 'Use list',
     aidPastePh: 'One line per station: km minutes name\n12.5 4 River Valley food\n30 6 Life base food',
     tabActivity: 'Activity', tabPlan: 'Race plan', predicted: 'Predicted:', time: 'time', moving: 'moving', stops: 'stops',
-    colName: 'Activity',
+    colDate: 'Date', colName: 'Activity',
     noteTime: 'Note: for GPX/FIT activities the time used is elapsed time, not moving time.',
   },
   plan: {

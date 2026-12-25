@@ -13,7 +13,7 @@ export default {
     gear: 'Equipamento',
     tags: 'Tags',
     types: 'Tipos',
-    predict: 'Previsão',
+    predict: 'Plano de prova',
     more: 'Mais',
     trash: 'Reciclagem',
     synced: 'sincronizado {when}',
@@ -198,7 +198,7 @@ export default {
     aidMin: 'min parado', aidName: 'Nome', aidWater: 'água', aidFood: 'comida', aidAdd: 'Posto', aidPaste: 'Colar lista', aidApply: 'Usar lista',
     aidPastePh: 'Uma linha por posto: km minutos nome\n12.5 4 Vale do Rio comida\n30 6 Base de vida comida',
     tabActivity: 'Atividade', tabPlan: 'Plano de prova', predicted: 'Prevista:', time: 'tempo', moving: 'em movimento', stops: 'paragens',
-    colName: 'Atividade',
+    colDate: 'Data', colName: 'Atividade',
     noteTime: 'Nota: nas atividades de GPX/FIT o tempo usado é o decorrido, não o em movimento.',
   },
   plan: {

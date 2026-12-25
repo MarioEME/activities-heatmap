@@ -10,7 +10,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['hover'])
 const W = ref(900)
-const H = 220, L = 46, R = 46, TOP = 10, B = 24
+const H = 130, L = 46, R = 46, TOP = 10, B = 24
 const root = ref(null)
 let ro = null
 onMounted(() => { ro = new ResizeObserver(() => { const w = root.value?.clientWidth; if (w > 100) W.value = w }); ro.observe(root.value) })
@@ -88,7 +88,7 @@ const info = computed(() => {
 <style scoped>
 .pc { display: flex; flex-direction: column; gap: 4px; }
 .info { display: flex; gap: 14px; font-size: 12.5px; min-height: 18px; color: var(--text); } .muted { color: var(--text-muted); }
-svg { width: 100%; height: 220px; display: block; touch-action: none; }
+svg { width: 100%; height: 130px; display: block; touch-action: none; }
 .area { fill: var(--surface-alt); stroke: var(--text-muted); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
 .pace { fill: none; stroke: #1d6fe0; stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
 .grid line { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
