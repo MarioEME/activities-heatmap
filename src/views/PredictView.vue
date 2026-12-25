@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useActivitiesStore } from '../stores/activities'
 import { t } from '../i18n'
 import { savedServerUrl, saveServerUrl, normalizeUrl, checkServer, activityFeatures, runPredict, runBacktest } from '../utils/predictorClient'
@@ -7,7 +7,9 @@ import { seriesFromBytes } from '../utils/predictorSeries'
 import PredictMap from '../components/PredictMap.vue'
 import PredictChart from '../components/PredictChart.vue'
 import PredictPlan from '../components/PredictPlan.vue'
-import { parseAid, hm as hhmmShort, paceStr } from '../utils/predictGeo'
+import { parseAid } from '../utils/predictGeo'
+import { setLeaveGuard } from '../utils/leaveGuard'
+import { loadPlans, localPlans, savePlan, deletePlan, thinRoute } from '../utils/racePlans'
 import { sourceFileExtension } from '../utils/gpxExport'
 import { isPaceSport } from '../utils/sport'
 import { checkActivity } from '../utils/suspicious'
@@ -44,17 +46,66 @@ const tempC = ref('')
 const FORM_KEY = 'ah-predict-form'
 function loadForm() { try { return JSON.parse(localStorage.getItem(FORM_KEY) || '{}') } catch (e) { return {} } }
 const saved = loadForm()
-const aid = ref(Array.isArray(saved.aid) ? saved.aid : [])
+const aid = ref([]) // not remembered between visits: it belongs to a race (see saved plans)
 const raceType = ref(saved.raceType || 'auto')
 const athlete = ref({ weightKg: '', carbsPerHour: '', fluidPerHour: '', sodiumPerHour: '', gelCarbsG: '', foodCarbsG: '', bottleMl: '', caffeineMgPerKg: '', solids: 'auto', ...(saved.athlete || {}) })
-watch([aid, raceType, athlete], () => { try { localStorage.setItem(FORM_KEY, JSON.stringify({ aid: aid.value, raceType: raceType.value, athlete: athlete.value })) } catch (e) { /* ignore */ } }, { deep: true })
+watch([raceType, athlete], () => { try { localStorage.setItem(FORM_KEY, JSON.stringify({ raceType: raceType.value, athlete: athlete.value })) } catch (e) { /* ignore */ } }, { deep: true })
 const aidPaste = ref(''), showPaste = ref(false)
-function addAid() { const last = aid.value[aid.value.length - 1]; aid.value.push({ km: last ? Math.round((Number(last.km) + 10) * 10) / 10 : 10, minutes: 3, name: '', water: true, food: false }) }
+function addAid() { const last = aid.value[aid.value.length - 1]; aid.value.push({ km: last ? Math.round((Number(last.km) + 10) * 10) / 10 : 10, minutes: 3, name: '', water: true, food: false, bag: false }) }
 function removeAid(i) { aid.value.splice(i, 1) }
 function applyPaste() { const rows = parseAid(aidPaste.value); if (rows.length) { aid.value = rows; showPaste.value = false; aidPaste.value = '' } }
-const validAid = computed(() => aid.value.filter((a) => Number(a.km) > 0).map((a) => ({ km: Number(a.km), minutes: Number(a.minutes) || 0, name: a.name || '', water: a.water !== false, food: !!a.food })).sort((x, y) => x.km - y.km))
+const validAid = computed(() => aid.value.filter((a) => Number(a.km) > 0).map((a) => ({ km: Number(a.km), minutes: Number(a.minutes) || 0, name: a.name || '', water: a.water !== false, food: !!a.food, bag: !!a.bag })).sort((x, y) => x.km - y.km))
 const showInfo = ref(false)
 const hoverM = ref(null), tab = ref('activity')
+const leftOpen = ref(true)
+
+// --- race plan: edits, saved plans, unsaved-work guard ---
+const planEvents = ref(null) // null = as generated; otherwise the edited intake list
+const viewOriginal = ref(false)
+const origEvents = computed(() => prediction.value?.plan?.events || [])
+const shownEvents = computed(() => (viewOriginal.value || !planEvents.value ? origEvents.value : planEvents.value))
+function editEvents(arr) { planEvents.value = arr }
+function resetEvents() { planEvents.value = null; viewOriginal.value = false }
+const plans = ref(localPlans()), showPlans = ref(false), showSave = ref(false)
+const currentPlanId = ref(''), planName = ref(''), savedSnap = ref(''), saveNote = ref('')
+const snapshot = () => JSON.stringify([routeName.value, route.value?.d?.length || 0, aid.value, athlete.value, raceType.value, tempC.value, planEvents.value, prediction.value?.time?.p50 || 0, planName.value])
+const dirty = computed(() => !!route.value && snapshot() !== savedSnap.value)
+onMounted(() => { setLeaveGuard(() => dirty.value); loadPlans().then((p) => { plans.value = p }) })
+onBeforeUnmount(() => setLeaveGuard(null))
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
+function openSave() { if (!route.value) return; if (!planName.value) planName.value = routeName.value.replace(/\.(gpx|fit|tcx)$/i, ''); saveNote.value = ''; showSave.value = true }
+async function doSave(asNew) {
+  if (!planName.value.trim()) return
+  const id = asNew || !currentPlanId.value ? uid() : currentPlanId.value
+  const p = prediction.value
+  const r = await savePlan({
+    id, name: planName.value.trim(), routeName: routeName.value, route: thinRoute(route.value),
+    aid: aid.value.map((a) => ({ ...a })), athlete: { ...athlete.value }, raceType: raceType.value, tempC: tempC.value,
+    original: p ? { time: p.time, checkpoints: p.checkpoints, trace: p.trace, plan: p.plan, route: p.route } : null,
+    events: planEvents.value,
+  })
+  plans.value = localPlans(); currentPlanId.value = id; savedSnap.value = snapshot(); showSave.value = false
+  if (!r.local && !r.cloud) error.value = t('predict.saveFailed')
+  else if (!r.cloud) error.value = t('predict.savedLocalOnly')
+  else error.value = ''
+}
+function resetAll() {
+  route.value = null; routeName.value = ''; routeSource.value = ''; prediction.value = null; result.value = null; backtestRes.value = null
+  aid.value = []; planEvents.value = null; viewOriginal.value = false; currentPlanId.value = ''; planName.value = ''; savedSnap.value = ''; hoverM.value = null
+}
+function newPlan() { if (dirty.value && !window.confirm(t('predict.leaveConfirm'))) return; resetAll(); showPlans.value = false }
+function openPlan(p) {
+  if (dirty.value && !window.confirm(t('predict.leaveConfirm'))) return
+  resetAll()
+  route.value = p.route; routeName.value = p.routeName || p.name
+  aid.value = (p.aid || []).map((a) => ({ ...a })); athlete.value = { ...athlete.value, ...(p.athlete || {}) }; raceType.value = p.raceType || 'auto'; tempC.value = p.tempC ?? ''
+  prediction.value = p.original ? { ...p.original } : null
+  planEvents.value = p.events || null; currentPlanId.value = p.id; planName.value = p.name
+  tab.value = prediction.value ? 'plan' : 'activity'
+  savedSnap.value = snapshot(); showPlans.value = false; error.value = ''
+}
+async function removePlan(p) { if (!window.confirm(t('predict.deletePlan', { name: p.name }))) return; await deletePlan(p.id); plans.value = localPlans(); if (currentPlanId.value === p.id) currentPlanId.value = '' }
+const fmtDate = (ms) => new Date(ms).toLocaleDateString()
 const types = ref([]) // empty = all
 const windowMonths = ref(36), halfLife = ref(12), maxDetailed = ref(60)
 const excludedIds = ref([]), includeIds = ref([])
@@ -133,6 +184,7 @@ const settingsPayload = () => ({ windowMonths: Number(windowMonths.value), halfL
 async function run() {
   if (!online.value) { askServer.value = true; return }
   if (!route.value) { error.value = t('predict.needRoute'); return }
+  if (planEvents.value && !window.confirm(t('predict.discardEdits'))) return
   busy.value = true; error.value = ''; backtestRes.value = null
   try {
     const activities = await withSeries()
@@ -143,6 +195,7 @@ async function run() {
       conditions: { tempC: tempC.value === '' ? null : Number(tempC.value) },
     })
     prediction.value = out.error ? null : out
+    planEvents.value = null; viewOriginal.value = false
     result.value = out.diagnostic || null
     if (out.error) error.value = t('predict.errNoData')
   } catch (e) { error.value = e.message; online.value = false }
@@ -200,14 +253,17 @@ const warnText = (w) => {
       <h2>{{ t('nav.predict') }} <span class="beta mono">{{ t('predict.beta') }}</span></h2>
       <span class="info" tabindex="0" :title="t('predict.intro')" @click="showInfo = !showInfo">ⓘ</span>
       <span class="spacer"></span>
+      <button class="btn sm" @click="showPlans = true">{{ t('predict.plans') }}<span v-if="plans.length" class="cnt"> {{ plans.length }}</span></button>
+      <button class="btn sm" :disabled="!route" @click="openSave">{{ t('common.save') }}<span v-if="dirty" class="dot" :title="t('predict.unsaved')"></span></button>
+      <button class="btn sm" :title="leftOpen ? t('predict.collapse') : t('predict.expand')" @click="leftOpen = !leftOpen">{{ leftOpen ? '«' : '»' }}</button>
       <span class="conn mono" :class="{ on: online }">{{ online ? t('predict.connected') : t('predict.offline') }}</span>
       <button class="btn" @click="askServer = true">{{ t('predict.server') }}</button>
     </div>
     <p v-if="showInfo" class="hint">{{ t('predict.intro') }}</p>
 
 
-    <div class="cols">
-    <div class="left">
+    <div class="cols" :class="{ collapsed: !leftOpen }">
+    <div v-show="leftOpen" class="left">
     <p v-if="suspiciousInWindow" class="warns strange-note">
       {{ t('predict.suspicious', { n: suspiciousInWindow }) }}
       <button v-if="!isPhone" class="link" @click="openList">{{ t('predict.reviewTypes') }}</button>
@@ -233,6 +289,7 @@ const warnText = (w) => {
         <label class="nmf">{{ t('predict.aidName') }}<input type="text" v-model="a.name" :placeholder="t('predict.aid')" /></label>
         <label class="ck"><input type="checkbox" v-model="a.water" />{{ t('predict.aidWater') }}</label>
         <label class="ck"><input type="checkbox" v-model="a.food" />{{ t('predict.aidFood') }}</label>
+        <label class="ck" :title="t('predict.aidBagHint')"><input type="checkbox" v-model="a.bag" />{{ t('predict.aidBag') }}</label>
         <button class="link" :title="t('common.remove')" @click="removeAid(i)">✕</button>
       </div>
       <div class="row">
@@ -296,8 +353,8 @@ const warnText = (w) => {
         <thead><tr><th>km</th><th class="n">{{ t('predict.clock') }}</th><th class="n">{{ t('predict.range') }}</th></tr></thead>
         <tbody><tr v-for="c in prediction.checkpoints" :key="c.km"><td class="mono">{{ c.km % 1 ? c.km.toFixed(1) : c.km }}</td><td class="n mono"><b>{{ hhmm(c.p50) }}</b></td><td class="n mono">{{ hhmm(c.p10) }} – {{ hhmm(c.p90) }}</td></tr></tbody>
       </table>
-      <h3>{{ t('predict.model') }}</h3>
-      <ul class="params"><li v-for="r in paramRows" :key="r.k"><span>{{ r.k }}</span><b class="mono">{{ r.v }}</b></li></ul>
+      <h3 v-if="paramRows.length">{{ t('predict.model') }}</h3>
+      <ul v-if="paramRows.length" class="params"><li v-for="r in paramRows" :key="r.k"><span>{{ r.k }}</span><b class="mono">{{ r.v }}</b></li></ul>
     </section>
 
     <section v-if="backtestRes" class="card">
@@ -392,9 +449,40 @@ const warnText = (w) => {
           </div>
           <PredictChart :route="route" :trace="prediction?.trace || null" :stations="prediction ? validAid : []" :hover="hoverM" @hover="hoverM = $event" />
         </template>
-        <PredictPlan v-else :plan="prediction.plan" />
+        <PredictPlan v-else :plan="prediction.plan" :events="shownEvents" :trace="prediction.trace" :edited="!!planEvents" :view-original="viewOriginal" @update:events="editEvents" @toggle-original="viewOriginal = !viewOriginal" @reset="resetEvents" />
       </section>
     </div>
+    </div>
+
+    <div v-if="showSave" class="modal" @click.self="showSave = false">
+      <form class="dialog" @submit.prevent="doSave(false)">
+        <h3>{{ t('predict.savePlan') }}</h3>
+        <label>{{ t('predict.planName') }}<input v-model="planName" type="text" autofocus /></label>
+        <p class="hint">{{ t('predict.saveHint') }}</p>
+        <div class="row end">
+          <button type="button" class="btn" @click="showSave = false">{{ t('common.cancel') }}</button>
+          <button v-if="currentPlanId" type="button" class="btn" @click="doSave(true)">{{ t('predict.saveAsNew') }}</button>
+          <button class="btn primary">{{ currentPlanId ? t('predict.overwrite') : t('common.save') }}</button>
+        </div>
+      </form>
+    </div>
+
+    <div v-if="showPlans" class="modal" @click.self="showPlans = false">
+      <div class="dialog wide">
+        <h3>{{ t('predict.plans') }}</h3>
+        <p v-if="!plans.length" class="hint">{{ t('predict.noPlans') }}</p>
+        <ul class="planlist">
+          <li v-for="p in plans" :key="p.id" :class="{ cur: p.id === currentPlanId }">
+            <span class="pn"><b>{{ p.name }}</b><small class="mono">{{ p.routeName }} · {{ p.original ? p.original.route.distanceKm.toFixed(1) + ' km · ' + hhmm(p.original.time.p50) + ' · ' : '' }}{{ fmtDate(p.savedAt) }}{{ p.events ? ' · ' + t('plan.edited') : '' }}</small></span>
+            <button class="btn sm" @click="openPlan(p)">{{ t('predict.open') }}</button>
+            <button class="link" @click="removePlan(p)">{{ t('common.remove') }}</button>
+          </li>
+        </ul>
+        <div class="row end">
+          <button class="btn" @click="newPlan">{{ t('predict.newPlan') }}</button>
+          <button class="btn" @click="showPlans = false">{{ t('common.close') }}</button>
+        </div>
+      </div>
     </div>
 
     <div v-if="askServer" class="modal" @click.self="askServer = false">
@@ -415,6 +503,9 @@ const warnText = (w) => {
 
 <style scoped>
 .predict-page { flex: 1; min-width: 0; min-height: 0; height: calc(100vh - var(--navbar-h)); padding: 14px 20px 16px; overflow: hidden; display: flex; flex-direction: column; gap: 10px; }
+.cols.collapsed { grid-template-columns: minmax(0, 1fr); }
+.btn.sm { padding: 4px 10px; font-size: 12.5px; } .cnt { color: var(--text-muted); } .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #d97706; margin-left: 6px; }
+.dialog.wide { width: 520px; } .planlist { list-style: none; margin: 8px 0; padding: 0; max-height: 50vh; overflow-y: auto; } .planlist li { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--border); } .planlist li.cur .pn b { color: var(--accent-strong); } .planlist .pn { flex: 1; min-width: 0; } .planlist small { display: block; color: var(--text-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .info { cursor: help; font-size: 17px; color: var(--text-muted); } .info:hover { color: var(--text); }
 .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(340px, 460px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; }
 .left, .right { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; }
@@ -434,7 +525,7 @@ label.ck { flex-direction: row; align-items: center; gap: 4px; padding-bottom: 6
 .contrib .ttl td { padding: 7px 6px 0; border-top: 1px solid var(--border); font-size: 12.5px; max-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .contrib .dat td { padding: 1px 6px 6px; border-top: none; color: var(--text-dim); }
 .nut { margin: 8px 0; font-size: 13px; } .nut summary { cursor: pointer; color: var(--text-dim); margin-bottom: 6px; }
-@media (max-width: 1000px) { .predict-page { overflow-y: auto; height: auto; } .cols { display: flex; flex-direction: column; } .left { overflow: visible; padding: 0; } .mapbox { flex: none; height: 320px; } .panel { max-height: none; } }
+@media (max-width: 1000px) { .predict-page { overflow-y: auto; height: auto; } .cols, .cols.collapsed { display: flex; flex-direction: column; } .left { overflow: visible; padding: 0; } .mapbox { flex: none; height: 320px; } .panel { max-height: none; } }
 .toolbar { display: flex; align-items: center; gap: 12px; }
 .toolbar h2 { font-size: 22px; margin: 0; }
 .spacer { flex: 1; }

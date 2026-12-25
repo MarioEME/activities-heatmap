@@ -19,6 +19,7 @@ import PredictView from './views/PredictView.vue'
 import { scheduleEfforts } from './utils/effortsService'
 import ListView from './views/ListView.vue'
 import { isPhone } from './utils/isPhone'
+import { confirmLeave, isDirty } from './utils/leaveGuard'
 
 const store = useActivitiesStore()
 const authStore = useAuthStore()
@@ -35,7 +36,15 @@ const tab = ref(tabFromHash() || 'activities')
 const hashFor = (v) => `${window.location.pathname}${window.location.search}#/${SLUGS[v]}`
 // the table list does not exist on phones: show the feed instead
 watch([tab, isPhone], () => { if (tab.value === 'list' && isPhone.value) { tab.value = 'activities'; window.history.replaceState(null, '', hashFor('activities')) } }, { immediate: true })
-function onPop() { const v = tabFromHash(); if (v && v !== tab.value) tab.value = v }
+function onPop() {
+  const v = tabFromHash()
+  if (v && v !== tab.value) {
+    if (!confirmLeave()) { window.history.pushState(null, '', hashFor(tab.value)); return }
+    tab.value = v
+  }
+}
+// tab changes made from the nav bar go through the unsaved-work check
+const tabModel = computed({ get: () => tab.value, set: (v) => { if (v !== tab.value && !confirmLeave()) return; tab.value = v } })
 onMounted(() => {
   if (!tabFromHash()) window.history.replaceState(null, '', hashFor(tab.value))
   window.addEventListener('popstate', onPop)
@@ -57,7 +66,7 @@ onMounted(() => {
 // Copying original files to Dropbox can take minutes; closing/reloading in
 // the middle would leave some of them behind, so ask first.
 function warnBeforeLeaving(e) {
-  if (!store.uploadProgress) return
+  if (!store.uploadProgress && !isDirty()) return
   e.preventDefault()
   e.returnValue = ''
 }
@@ -110,7 +119,7 @@ watch(
 <template>
   <div class="shell">
     <template v-if="showApp">
-      <NavBar v-model:tab="tab" />
+      <NavBar v-model:tab="tabModel" />
       <main class="content">
         <HeatmapView v-show="tab === 'heatmap'" />
         <KeepAlive max="3">

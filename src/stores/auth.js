@@ -6,7 +6,7 @@ import {
   getCurrentAccount, getFileMeta, setUnauthorizedHandler,
   listInboxFiles, movePath, INBOX_DONE_PATH, downloadBytes,
   downloadIndex, uploadIndex, downloadTrash, uploadTrash, downloadMeta, uploadMeta,
-  downloadFilters, uploadFilters, downloadLegacyData, downloadTags, uploadTags, downloadTypes, uploadTypes, downloadGear, uploadGear, trackFileExists, downloadTrackFile, uploadTrackFile, deleteOldTrackFormats, downloadHeatmapFile, uploadHeatmapFile, downloadEffortsFile, uploadEffortsFile,
+  downloadFilters, uploadFilters, downloadLegacyData, downloadTags, uploadTags, downloadRacePlans, uploadRacePlans, downloadTypes, uploadTypes, downloadGear, uploadGear, trackFileExists, downloadTrackFile, uploadTrackFile, deleteOldTrackFormats, downloadHeatmapFile, uploadHeatmapFile, downloadEffortsFile, uploadEffortsFile,
 } from '../utils/dropboxSync'
 import { uploadOriginalFiles, downloadOriginalFile } from '../utils/dropboxFiles'
 import { INDEX_FILE_PATH } from '../dropboxConfig'
@@ -451,6 +451,18 @@ export const useAuthStore = defineStore('auth', {
         this.syncError = t('err.saveTags')
         throw e
       }
+    },
+
+    // Saved race plans (Prediction page): one small file. Returns null when not signed in or nothing is saved.
+    async loadRacePlans() {
+      if (this.status !== 'signed-in') return null
+      await this._ensureFreshToken({ refreshToken: this._refreshToken })
+      return downloadRacePlans(this._accessToken)
+    },
+    async syncRacePlans(plans) {
+      if (this.status !== 'signed-in') return
+      await this._ensureFreshToken({ refreshToken: this._refreshToken })
+      await uploadRacePlans(this._accessToken, plans)
     },
 
     // Activity types and their aliases: one small file too.

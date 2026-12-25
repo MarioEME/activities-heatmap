@@ -413,6 +413,16 @@ export async function uploadTags(accessToken, tags) {
   return uploadJson(accessToken, TAGS_FILE_PATH, tags)
 }
 
+// Saved race plans: [{ id, name, savedAt, ... }]. One small file; null = none saved yet.
+export const RACE_PLANS_FILE_PATH = '/race-plans.json'
+export async function downloadRacePlans(accessToken) {
+  const raw = await downloadJson(accessToken, RACE_PLANS_FILE_PATH)
+  return Array.isArray(raw) ? raw : null
+}
+export async function uploadRacePlans(accessToken, plans) {
+  return uploadJson(accessToken, RACE_PLANS_FILE_PATH, plans)
+}
+
 // Activity types: [{ name, aliases: [other spellings] }]. Activities keep the
 // canonical name in `type`; an incoming type that matches an alias is turned
 // into it. null = no file yet (the list is rebuilt from the activities).
@@ -520,7 +530,7 @@ export const downloadHeatmapFile = (accessToken) => downloadBytes(accessToken, H
 export const uploadHeatmapFile = (accessToken, bytes) => uploadBytes(accessToken, HEATMAP_FILE_PATH, bytes)
 
 export async function deleteData(accessToken) {
-  for (const path of [EFFORTS_FILE_PATH, HEATMAP_FILE_PATH, DATA_FILE_PATH, FILTERS_FILE_PATH, INDEX_FILE_PATH, TRASH_FILE_PATH, META_FILE_PATH, TAGS_FILE_PATH, TYPES_FILE_PATH, GEAR_FILE_PATH, TRACKS_FILE_PATH, TRACKS_DIR]) {
+  for (const path of [RACE_PLANS_FILE_PATH, EFFORTS_FILE_PATH, HEATMAP_FILE_PATH, DATA_FILE_PATH, FILTERS_FILE_PATH, INDEX_FILE_PATH, TRASH_FILE_PATH, META_FILE_PATH, TAGS_FILE_PATH, TYPES_FILE_PATH, GEAR_FILE_PATH, TRACKS_FILE_PATH, TRACKS_DIR]) {
     await deletePath(accessToken, path).catch(() => {}) // best-effort — a path that was never created 404s, which is fine
   }
 }

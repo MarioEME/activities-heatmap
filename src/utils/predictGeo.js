@@ -14,7 +14,7 @@ export function at(route, dist) {
 }
 
 // Parses lines such as "12.5 4 Aid station" / "25; 5; Name; w" into [{ km, minutes, name, water, food }]
-// Flags: a word containing "food/comida/sol" turns food on; "nowater/semagua" turns water off. Default: water yes, food no.
+// Flags: "saco"/"bag" = drop bag station; a word containing "food/comida/sol" turns food on; "nowater/semagua" turns water off. Default: water yes, food no.
 export function parseAid(text) {
   const out = []
   for (const raw of String(text || '').split(/\r?\n/)) {
@@ -25,8 +25,8 @@ export function parseAid(text) {
     const rest = (m[3] || '').trim()
     out.push({
       km: Number(m[1].replace(',', '.')), minutes: Number(m[2].replace(',', '.')),
-      name: rest.replace(/\b(food|comida|solid\w*|nowater|sem\s?agua|sem\s?água)\b/gi, '').replace(/[;,]+\s*$/g, '').trim(),
-      food: /\b(food|comida|solid\w*)\b/i.test(rest), water: !/\b(nowater|sem\s?agua|sem\s?água)\b/i.test(rest),
+      name: rest.replace(/\b(food|comida|solid\w*|saco|bag|dropbag|nowater|sem\s?agua|sem\s?água)\b/gi, '').replace(/[;,]+\s*$/g, '').trim(),
+      food: /\b(food|comida|solid\w*)\b/i.test(rest), bag: /\b(saco|bag|dropbag)\b/i.test(rest), water: !/\b(nowater|sem\s?agua|sem\s?água)\b/i.test(rest),
     })
   }
   return out.filter((a) => a.km > 0).sort((a, b) => a.km - b.km)
