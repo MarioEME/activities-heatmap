@@ -52,12 +52,15 @@ const athlete = ref({ weightKg: '', carbsPerHour: '', fluidPerHour: '', sodiumPe
 watch([raceType, athlete], () => { try { localStorage.setItem(FORM_KEY, JSON.stringify({ raceType: raceType.value, athlete: athlete.value })) } catch (e) { /* ignore */ } }, { deep: true })
 const aidPaste = ref(''), showPaste = ref(false)
 function addAid() { const last = aid.value[aid.value.length - 1]; aid.value.push({ km: last ? Math.round((Number(last.km) + 10) * 10) / 10 : 10, minutes: 3, desc: '', water: true, food: false, bag: false, bagItems: [] }) }
-function removeAid(i) { aid.value.splice(i, 1) }
+function removeAid(i) { if (i != null) aid.value.splice(i, 1) }
 function applyPaste() { const rows = parseAid(aidPaste.value); if (rows.length) { aid.value = rows; showPaste.value = false; aidPaste.value = '' } }
 const validAid = computed(() => aid.value.filter((a) => Number(a.km) > 0).map((a) => ({ km: Number(a.km), minutes: Number(a.minutes) || 0, name: a.desc || a.name || '', water: a.water !== false, food: !!a.food, bag: !!a.bag })).sort((x, y) => x.km - y.km))
 const showInfo = ref(false)
-const bagItems = computed(() => Object.fromEntries(aid.value.filter((a) => a.bag && Number(a.km) > 0).map((a) => [Number(a.km), Array.isArray(a.bagItems) ? a.bagItems : []])))
-function setBagItems({ km, items }) { const a = aid.value.find((x) => x.bag && Number(x.km) === km); if (a) a.bagItems = items }
+function setBagItems({ i, items }) { if (aid.value[i]) aid.value[i].bagItems = items }
+function saveAidRow({ ai, row }) { if (ai == null) aid.value.push(row); else aid.value[ai] = { ...aid.value[ai], ...row } }
+const aidSig = () => JSON.stringify(validAid.value.map((a) => [a.km, a.minutes, a.water, a.food, a.bag]))
+const predictedAidSig = ref('')
+const aidStale = computed(() => !!prediction.value && predictedAidSig.value !== aidSig())
 const hoverM = ref(null), tab = ref('activity')
 const leftOpen = ref(true)
 
@@ -88,7 +91,7 @@ async function doSave(asNew) {
   const r = await savePlan({
     id, name: planName.value.trim(), routeName: routeName.value, route: thinRoute(route.value),
     aid: aid.value.map((a) => ({ ...a })), athlete: { ...athlete.value }, raceType: raceType.value, tempC: tempC.value,
-    original: p ? { time: p.time, checkpoints: p.checkpoints, trace: p.trace, plan: p.plan, route: p.route } : null,
+    original: p ? { time: p.time, checkpoints: p.checkpoints, trace: p.trace, plan: p.plan, route: p.route, load: p.load, aidSig: predictedAidSig.value } : null,
     events: planEvents.value,
   })
   plans.value = localIndex(); currentPlanId.value = id; savedSnap.value = snapshot(); showSave.value = false
@@ -109,6 +112,7 @@ async function openPlan(meta) {
   route.value = p.route; routeName.value = p.routeName || p.name
   aid.value = (p.aid || []).map((a) => ({ ...a, desc: a.desc ?? a.name ?? '' })); athlete.value = { ...athlete.value, ...(p.athlete || {}) }; raceType.value = p.raceType || 'auto'; tempC.value = p.tempC ?? ''
   prediction.value = p.original ? { ...p.original } : null
+  predictedAidSig.value = p.original?.aidSig ?? aidSig()
   planEvents.value = p.events || null; currentPlanId.value = p.id; planName.value = p.name
   tab.value = prediction.value ? 'plan' : 'activity'
   savedSnap.value = snapshot(); showPlans.value = false; error.value = ''
@@ -204,7 +208,7 @@ async function run() {
       conditions: { tempC: tempC.value === '' ? null : Number(tempC.value) },
     })
     prediction.value = out.error ? null : out
-    planEvents.value = null; viewOriginal.value = false
+    planEvents.value = null; viewOriginal.value = false; predictedAidSig.value = aidSig()
     result.value = out.diagnostic || null
     if (out.error) error.value = t('predict.errNoData')
   } catch (e) { error.value = e.message; online.value = false }
@@ -292,6 +296,7 @@ const warnText = (w) => {
           <select v-model="raceType"><option value="auto">{{ t('plan.auto') }}</option><option value="road">{{ t('plan.type_road') }}</option><option value="trail">{{ t('plan.type_trail') }}</option><option value="ultra">{{ t('plan.type_ultra') }}</option></select>
         </label>
         <label>{{ t('plan.weight') }}<input type="number" min="30" v-model.number="athlete.weightKg" placeholder="70" /></label>
+        <label>{{ t('plan.bottle') }}<input type="number" min="200" step="50" v-model.number="athlete.bottleMl" placeholder="1000" /></label>
       </div>
       <details class="nut">
         <summary>{{ t('plan.advanced') }}</summary>
@@ -304,7 +309,6 @@ const warnText = (w) => {
         <div class="row">
           <label>{{ t('plan.gelG') }}<input type="number" min="0" v-model.number="athlete.gelCarbsG" placeholder="25" /></label>
           <label>{{ t('plan.foodG') }}<input type="number" min="0" v-model.number="athlete.foodCarbsG" placeholder="30" /></label>
-          <label>{{ t('plan.bottle') }}<input type="number" min="0" v-model.number="athlete.bottleMl" placeholder="1000" /></label>
           <label>{{ t('plan.solids') }}
             <select v-model="athlete.solids"><option value="auto">{{ t('plan.auto') }}</option><option value="yes">{{ t('plan.yes') }}</option><option value="no">{{ t('plan.no') }}</option></select>
           </label>
@@ -407,7 +411,7 @@ const warnText = (w) => {
           </div>
           <PredictChart :route="route" :trace="prediction?.trace || null" :stations="prediction ? validAid : []" :hover="hoverM" @hover="hoverM = $event" />
         </template>
-        <PredictPlan v-else :plan="prediction.plan" :events="shownEvents" :trace="prediction.trace" :edited="!!planEvents"   :view-original="viewOriginal" :bag-items="bagItems" @bag-items="setBagItems" @update:events="editEvents" @toggle-original="viewOriginal = !viewOriginal" @reset="resetEvents" />
+        <PredictPlan v-else :plan="prediction.plan" :events="shownEvents" :trace="prediction.trace" :edited="!!planEvents"   :view-original="viewOriginal" :aid="aid" :aid-stale="aidStale" @aid-save="saveAidRow" @aid-remove="removeAid" @bag-items="setBagItems" @predict="run" @update:events="editEvents" @toggle-original="viewOriginal = !viewOriginal" @reset="resetEvents" />
       </section>
     </div>
     </div>
