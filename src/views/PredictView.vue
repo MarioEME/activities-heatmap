@@ -51,13 +51,13 @@ const raceType = ref(saved.raceType || 'auto')
 const athlete = ref({ weightKg: '', carbsPerHour: '', fluidPerHour: '', sodiumPerHour: '', gelCarbsG: '', foodCarbsG: '', bottleMl: '', caffeineMgPerKg: '', solids: 'auto', ...(saved.athlete || {}) })
 watch([raceType, athlete], () => { try { localStorage.setItem(FORM_KEY, JSON.stringify({ raceType: raceType.value, athlete: athlete.value })) } catch (e) { /* ignore */ } }, { deep: true })
 const aidPaste = ref(''), showPaste = ref(false)
-function addAid() { const last = aid.value[aid.value.length - 1]; aid.value.push({ km: last ? Math.round((Number(last.km) + 10) * 10) / 10 : 10, minutes: 3, desc: '', water: true, food: false, bag: false, bagExtra: '' }) }
+function addAid() { const last = aid.value[aid.value.length - 1]; aid.value.push({ km: last ? Math.round((Number(last.km) + 10) * 10) / 10 : 10, minutes: 3, desc: '', water: true, food: false, bag: false, bagItems: [] }) }
 function removeAid(i) { aid.value.splice(i, 1) }
 function applyPaste() { const rows = parseAid(aidPaste.value); if (rows.length) { aid.value = rows; showPaste.value = false; aidPaste.value = '' } }
-const validAid = computed(() => aid.value.filter((a) => Number(a.km) > 0).map((a) => ({ km: Number(a.km), minutes: Number(a.minutes) || 0, name: a.desc || a.name || '', bagExtra: a.bagExtra || '', water: a.water !== false, food: !!a.food, bag: !!a.bag })).sort((x, y) => x.km - y.km))
+const validAid = computed(() => aid.value.filter((a) => Number(a.km) > 0).map((a) => ({ km: Number(a.km), minutes: Number(a.minutes) || 0, name: a.desc || a.name || '', water: a.water !== false, food: !!a.food, bag: !!a.bag })).sort((x, y) => x.km - y.km))
 const showInfo = ref(false)
-const bagExtras = computed(() => Object.fromEntries(aid.value.filter((a) => a.bag && Number(a.km) > 0).map((a) => [Number(a.km), a.bagExtra || ''])))
-function setBagExtra({ km, text }) { const a = aid.value.find((x) => x.bag && Number(x.km) === km); if (a) a.bagExtra = text }
+const bagItems = computed(() => Object.fromEntries(aid.value.filter((a) => a.bag && Number(a.km) > 0).map((a) => [Number(a.km), Array.isArray(a.bagItems) ? a.bagItems : []])))
+function setBagItems({ km, items }) { const a = aid.value.find((x) => x.bag && Number(x.km) === km); if (a) a.bagItems = items }
 const hoverM = ref(null), tab = ref('activity')
 const leftOpen = ref(true)
 
@@ -276,7 +276,6 @@ const warnText = (w) => {
           <button class="link" :title="t('common.remove')" @click="removeAid(i)">✕</button>
         </div>
         <input class="desc" type="text" v-model="a.desc" :placeholder="t('predict.aidDesc')" />
-        <input v-if="a.bag" class="desc" type="text" v-model="a.bagExtra" :placeholder="t('predict.bagExtraPh')" />
       </div>
       <div class="row">
         <button class="btn" @click="addAid">+ {{ t('predict.aidAdd') }}</button>
@@ -334,6 +333,7 @@ const warnText = (w) => {
       <div class="big mono">{{ hhmm(prediction.time.p50) }}</div>
       <p class="range mono">{{ t('predict.range') }}: {{ hhmm(prediction.time.p10) }} – {{ hhmm(prediction.time.p90) }} · {{ pace(prediction.time.p50, prediction.route.distanceKm) }} /km {{ t('predict.avg') }}</p>
       <p v-if="prediction.time.stopS" class="hint">{{ t('predict.includesStops', { t: hhmm(prediction.time.stopS) }) }}</p>
+      <p v-if="prediction.load && prediction.load.extraS >= 60" class="hint">{{ t('predict.includesLoad', { m: Math.round(prediction.load.extraS / 60) }) }}</p>
       <table class="cp">
         <thead><tr><th>km</th><th class="n">{{ t('predict.clock') }}</th><th class="n">{{ t('predict.range') }}</th></tr></thead>
         <tbody><tr v-for="c in prediction.checkpoints" :key="c.km"><td class="mono">{{ c.km % 1 ? c.km.toFixed(1) : c.km }}</td><td class="n mono"><b>{{ hhmm(c.p50) }}</b></td><td class="n mono">{{ hhmm(c.p10) }} – {{ hhmm(c.p90) }}</td></tr></tbody>
@@ -407,7 +407,7 @@ const warnText = (w) => {
           </div>
           <PredictChart :route="route" :trace="prediction?.trace || null" :stations="prediction ? validAid : []" :hover="hoverM" @hover="hoverM = $event" />
         </template>
-        <PredictPlan v-else :plan="prediction.plan" :events="shownEvents" :trace="prediction.trace" :edited="!!planEvents"   :view-original="viewOriginal" :bag-extras="bagExtras" @bag-extra="setBagExtra" @update:events="editEvents" @toggle-original="viewOriginal = !viewOriginal" @reset="resetEvents" />
+        <PredictPlan v-else :plan="prediction.plan" :events="shownEvents" :trace="prediction.trace" :edited="!!planEvents"   :view-original="viewOriginal" :bag-items="bagItems" @bag-items="setBagItems" @update:events="editEvents" @toggle-original="viewOriginal = !viewOriginal" @reset="resetEvents" />
       </section>
     </div>
     </div>

@@ -1,7 +1,7 @@
 <script setup>
-// Nutrition / fluids / sodium plan returned by the predictor. The intake list can be edited;
-// the leg table and the bag contents are derived from it. "Original" shows what the predictor generated.
-import { computed } from 'vue'
+// Nutrition / fluids / sodium plan returned by the predictor. The timeline mixes the aid stations (fixed) with the
+// intakes (editable one at a time in a small dialog). Leg table, water and bag contents derive from the intakes.
+import { computed, ref } from 'vue'
 import { t } from '../i18n'
 import { hm } from '../utils/predictGeo'
 import { legsFor, totalsOf, packsFor, kmAtTime, timeAtKm } from '../utils/planCalc'
@@ -12,9 +12,9 @@ const props = defineProps({
   trace: { type: Object, required: true },
   edited: { type: Boolean, default: false },
   viewOriginal: { type: Boolean, default: false },
-  bagExtras: { type: Object, default: () => ({}) }, // km -> free text typed for that drop bag
+  bagItems: { type: Object, default: () => ({}) }, // km -> [text] typed for that drop bag
 })
-const emit = defineEmits(['update:events', 'toggle-original', 'reset', 'bag-extra'])
+const emit = defineEmits(['update:events', 'toggle-original', 'reset', 'bag-items'])
 const kmf = (k) => (Math.round(k * 10) / 10).toString()
 const place = (km, name) => (name ? `${name} (${kmf(km)})` : kmf(km))
 const legs = computed(() => legsFor(props.plan, props.events))
@@ -23,9 +23,7 @@ const packs = computed(() => packsFor(props.plan, props.events, legs.value))
 const editable = computed(() => !props.viewOriginal)
 const warn = (w) => {
   switch (w.code) {
-    case 'leg-fluid': return t('plan.wLegFluid', { a: kmf(w.fromKm), b: kmf(w.toKm), need: w.need, cap: w.capacity })
-    case 'no-water': return t('plan.wNoWater', { km: kmf(w.km) })
-    case 'no-aid-fluid': return t('plan.wNoAid', { need: w.need, cap: w.capacity })
+    case 'water-short': return t('plan.wWaterShort', { a: kmf(w.fromKm), b: kmf(w.toKm), need: w.need, cap: w.capacity, short: w.shortMl })
     case 'drink-concentration': return t('plan.wDrink', { g: w.gPer500 })
     case 'carbs-very-high': return t('plan.wVeryHigh', { n: w.carbsH })
     case 'aid-near-finish': return t('plan.wNearFinish', { km: kmf(w.km), min: w.remainingMin })
@@ -36,19 +34,47 @@ const warn = (w) => {
 const clock = (s) => { const m = Math.round(s / 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}` }
 const parseClock = (txt) => { const m = String(txt).trim().match(/^(\d+)(?:[:h](\d{1,2}))?$/); return m ? (Number(m[1]) * 60 + Number(m[2] || 0)) * 60 : null }
 const totalS = computed(() => props.trace.t[props.trace.t.length - 1])
-const sorted = (arr) => arr.slice().sort((a, b) => a.tS - b.tS)
-function update(i, patch) { const arr = props.events.map((e, j) => (j === i ? { ...e, ...patch } : e)); emit('update:events', sorted(arr)) }
-function setTime(i, txt) { const s = parseClock(txt); if (s == null || s < 0 || s > totalS.value) return; update(i, { tS: s, km: kmAtTime(props.trace, s) }) }
-function setKm(i, v) { const km = Number(v); if (!(km >= 0) || km * 1000 > props.trace.step * (props.trace.t.length - 1)) return; update(i, { km, tS: timeAtKm(props.trace, km) }) }
-function setKind(i, kind) { const g = kind === 'gel' ? props.plan.items.gelCarbsG : props.plan.items.foodCarbsG; update(i, { kind, carbsG: g }) }
-function setG(i, v) { const g = Number(v); if (g >= 0) update(i, { carbsG: g }) }
-function remove(i) { emit('update:events', props.events.filter((_, j) => j !== i)) }
-function add() {
-  const lastS = props.events.length ? props.events[props.events.length - 1].tS : 0
-  const s = Math.min(totalS.value, lastS + 20 * 60)
-  emit('update:events', sorted([...props.events, { tS: s, km: kmAtTime(props.trace, s), kind: 'gel', carbsG: props.plan.items.gelCarbsG, items: 1 }]))
-}
 const kindLabel = (k) => t('plan.k_' + k)
+
+// ---- timeline: aid stations + intakes (+ caffeine), by time ----
+const waterFrom = computed(() => Object.fromEntries((props.plan.water || []).map((w) => [w.fromKm, w])))
+const rows = computed(() => {
+  const out = []
+  props.plan.stations.forEach((s) => out.push({ type: 'aid', tS: s.arriveS, km: s.km, s, w: waterFrom.value[s.km] }))
+  props.events.forEach((e, i) => out.push({ type: 'intake', tS: e.tS, km: e.km, e, i }))
+  props.plan.caffeine.forEach((c) => out.push({ type: 'caf', tS: c.tS, km: c.km, c }))
+  return out.sort((a, b) => a.tS - b.tS || (a.type === 'aid' ? -1 : 1))
+})
+
+// ---- one intake at a time in a dialog ----
+const ed = ref(null) // { i (null = new), clock, km, kind, carbsG }
+const sorted = (arr) => arr.slice().sort((a, b) => a.tS - b.tS)
+function openEdit(i) {
+  if (!editable.value) return
+  if (i == null) {
+    const lastS = props.events.length ? props.events[props.events.length - 1].tS : 0
+    const s = Math.min(totalS.value, lastS + 20 * 60)
+    ed.value = { i: null, clock: clock(s), km: kmf(kmAtTime(props.trace, s)), kind: 'gel', carbsG: props.plan.items.gelCarbsG }
+  } else { const e = props.events[i]; ed.value = { i, clock: clock(e.tS), km: kmf(e.km), kind: e.kind, carbsG: e.carbsG } }
+}
+function edClock() { const s = parseClock(ed.value.clock); if (s != null && s <= totalS.value) ed.value.km = kmf(kmAtTime(props.trace, s)) }
+function edKm() { const km = Number(ed.value.km); if (km >= 0 && km * 1000 <= props.trace.step * (props.trace.t.length - 1)) ed.value.clock = clock(timeAtKm(props.trace, km)) }
+function edKind() { ed.value.carbsG = ed.value.kind === 'gel' ? props.plan.items.gelCarbsG : props.plan.items.foodCarbsG }
+function saveEd() {
+  const x = ed.value, s = parseClock(x.clock)
+  if (s == null || s > totalS.value || !(Number(x.carbsG) >= 0)) return
+  const ev = { tS: s, km: kmAtTime(props.trace, s), kind: x.kind, carbsG: Number(x.carbsG), items: 1 }
+  const arr = x.i == null ? [...props.events, ev] : props.events.map((e, j) => (j === x.i ? { ...e, ...ev } : e))
+  emit('update:events', sorted(arr)); ed.value = null
+}
+function delEd() { emit('update:events', props.events.filter((_, j) => j !== ed.value.i)); ed.value = null }
+
+// ---- drop bags ----
+const bags = computed(() => packs.value.filter((p) => p.atKm > 0))
+const newItem = ref({})
+function addItem(km) { const v = (newItem.value[km] || '').trim(); if (!v) return; emit('bag-items', { km, items: [...(props.bagItems[km] || []), v] }); newItem.value[km] = '' }
+function delItem(km, k) { emit('bag-items', { km, items: (props.bagItems[km] || []).filter((_, j) => j !== k) }) }
+const suggest = (p) => [p.gels && t('plan.sGels', { n: p.gels }), p.food && t('plan.sFood', { n: p.food }), p.drinkCarbsG && t('plan.sDrink', { g: p.drinkCarbsG, ml: p.fluidMl })].filter(Boolean).join(' · ')
 </script>
 
 <template>
@@ -70,24 +96,37 @@ const kindLabel = (k) => t('plan.k_' + k)
 
     <ul v-if="plan.warnings.length" class="warns"><li v-for="(w, i) in plan.warnings" :key="i">{{ warn(w) }}</li></ul>
 
-    <h4>{{ t('plan.timeline') }}</h4>
+    <div class="hd"><h4>{{ t('plan.timeline') }}</h4><button v-if="editable" class="btn sm" @click="openEdit(null)">+ {{ t('plan.addIntake') }}</button></div>
     <ol class="tl">
-      <li v-for="(e, i) in events" :key="i" :class="{ ro: !editable }">
-        <template v-if="editable">
-          <input class="tm mono" :value="clock(e.tS)" @change="setTime(i, $event.target.value)" :title="t('plan.timeHint')" />
-          <span class="kmw"><input class="kmi mono" type="number" min="0" step="0.1" :value="kmf(e.km)" @change="setKm(i, $event.target.value)" :title="t('plan.kmHint')" /> km</span>
-          <select :value="e.kind" @change="setKind(i, $event.target.value)"><option value="gel">{{ kindLabel('gel') }}</option><option value="food">{{ kindLabel('food') }}</option><option value="station">{{ kindLabel('station') }}</option></select>
-          <span class="g"><input type="number" min="0" :value="e.carbsG" @change="setG(i, $event.target.value)" /> g</span>
-          <button class="x" :title="t('common.remove')" @click="remove(i)">✕</button>
+      <li v-for="(r, k) in rows" :key="k" :class="r.type">
+        <span class="mono tm">{{ clock(r.tS) }}</span><span class="mono km">km {{ kmf(r.km) }}</span>
+        <template v-if="r.type === 'aid'">
+          <span class="what"><b>{{ r.s.name || t('plan.aidStation') }}</b>
+            <small>{{ r.s.minutes ? t('plan.stopMin', { n: r.s.minutes }) : t('plan.noStop') }}<template v-if="r.s.water"> · 💧 {{ r.w ? t('plan.refillCarry', { ml: r.w.carryMl }) : t('plan.refill') }}</template><template v-if="r.s.bag"> · {{ t('predict.aidBag') }}</template><template v-else-if="r.s.food"> · {{ t('predict.aidFood') }}</template></small></span>
+          <span></span><span></span>
         </template>
-        <template v-else>
-          <span class="mono tmx">{{ clock(e.tS) }}</span><span class="mono km">km {{ kmf(e.km) }}</span><span>{{ kindLabel(e.kind) }}</span><span class="mono g">{{ e.carbsG }} g</span><span></span>
+        <template v-else-if="r.type === 'intake'">
+          <span class="what">{{ kindLabel(r.e.kind) }}</span><span class="mono g">{{ r.e.carbsG }} g</span>
+          <button v-if="editable" class="x" :title="t('common.edit')" @click="openEdit(r.i)">✎</button><span v-else></span>
         </template>
+        <template v-else><span class="what">{{ t('plan.caffeine') }}</span><span class="mono g">{{ r.c.mg }} mg</span><span></span></template>
       </li>
-      <li v-for="(c, i) in plan.caffeine" :key="'c' + i" class="caf" :class="{ ro: true }"><span class="mono tmx">{{ clock(c.tS) }}</span><span class="mono km">km {{ kmf(c.km) }}</span><span>{{ t('plan.caffeine') }}</span><span class="mono g">{{ c.mg }} mg</span><span></span></li>
-      <li v-if="!events.length" class="muted">{{ t('plan.noEvents') }}</li>
+      <li v-if="!rows.length" class="muted">{{ t('plan.noEvents') }}</li>
     </ol>
-    <button v-if="editable" class="btn sm add" @click="add">+ {{ t('plan.addIntake') }}</button>
+
+    <h4>{{ t('plan.water') }}</h4>
+    <p class="hint">{{ t('plan.waterHint') }}</p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>{{ t('plan.leg') }}</th><th class="n">{{ t('plan.needMl') }}</th><th class="n">{{ t('plan.carryMl') }}</th></tr></thead>
+        <tbody>
+          <tr v-for="(w, i) in plan.water || []" :key="i" :class="{ bad: w.shortMl > 0 }">
+            <td class="nm">{{ place(w.fromKm, w.from) }} → {{ place(w.toKm, w.to) }}</td>
+            <td class="n mono">{{ w.needMl }}</td><td class="n mono"><b>{{ w.carryMl }}</b><small v-if="w.shortMl > 0"> (−{{ w.shortMl }})</small></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <h4>{{ t('plan.legs') }}</h4>
     <div class="scroll">
@@ -110,23 +149,39 @@ const kindLabel = (k) => t('plan.k_' + k)
     </div>
     <p class="hint">{{ t('plan.drinkHint', { g: plan.rates.drinkCarbsPerHour, c: plan.rates.drinkGPer500ml }) }} {{ t('plan.items', { gel: plan.items.gelCarbsG, food: plan.items.foodCarbsG }) }}</p>
 
-    <template v-if="packs.length">
+    <template v-if="bags.length">
       <h4>{{ t('plan.packs') }}</h4>
       <p class="hint">{{ t('plan.packsHint') }}</p>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>{{ t('plan.packFrom') }}</th><th class="n">{{ t('plan.gels') }}</th><th class="n">{{ t('plan.food') }}</th><th class="n">{{ t('plan.drink') }}</th><th class="n">ml</th><th class="n">Na mg</th><th>{{ t('plan.bagExtra') }}</th></tr></thead>
-          <tbody>
-            <tr v-for="(p, i) in packs" :key="i">
-              <td class="nm">{{ p.atKm === 0 ? t('plan.fromStart') : place(p.atKm, p.name) }} → {{ kmf(p.toKm) }}</td>
-              <td class="n mono">{{ p.gels || '' }}</td><td class="n mono">{{ p.food || '' }}</td><td class="n mono">{{ p.drinkCarbsG }} g</td><td class="n mono">{{ p.fluidMl }}</td><td class="n mono">{{ p.sodiumMg }}</td>
-              <td class="ex"><input v-if="p.atKm > 0" type="text" :value="bagExtras[p.atKm] || ''" :placeholder="t('predict.bagExtraPh')" @change="emit('bag-extra', { km: p.atKm, text: $event.target.value })" /></td>
-            </tr>
-          </tbody>
-        </table>
+      <div v-for="p in bags" :key="p.atKm" class="bag">
+        <b>{{ place(p.atKm, p.name) }} → {{ kmf(p.toKm) }}</b>
+        <p class="sug">{{ t('plan.suggested') }}: {{ suggest(p) || '—' }}</p>
+        <ul class="chips">
+          <li v-for="(it, k) in bagItems[p.atKm] || []" :key="k">{{ it }}<button class="x" :title="t('common.remove')" @click="delItem(p.atKm, k)">✕</button></li>
+        </ul>
+        <form class="addit" @submit.prevent="addItem(p.atKm)"><input v-model="newItem[p.atKm]" type="text" :placeholder="t('plan.addBagItem')" /><button class="btn sm">+</button></form>
       </div>
     </template>
     <p class="hint">{{ t('plan.disclaimer') }}</p>
+
+    <div v-if="ed" class="modal" @click.self="ed = null">
+      <form class="dialog" @submit.prevent="saveEd">
+        <h3>{{ ed.i == null ? t('plan.newIntake') : t('plan.editIntake') }}</h3>
+        <div class="row">
+          <label>{{ t('plan.hourLbl') }}<input v-model="ed.clock" class="mono" @input="edClock" /></label>
+          <label>km<input v-model="ed.km" type="number" min="0" step="0.1" class="mono" @input="edKm" /></label>
+        </div>
+        <div class="row">
+          <label>{{ t('plan.kindLbl') }}<select v-model="ed.kind" @change="edKind"><option value="gel">{{ kindLabel('gel') }}</option><option value="food">{{ kindLabel('food') }}</option><option value="station">{{ kindLabel('station') }}</option></select></label>
+          <label>{{ t('plan.carbs') }} (g)<input v-model.number="ed.carbsG" type="number" min="0" class="mono" /></label>
+        </div>
+        <div class="row end">
+          <button v-if="ed.i != null" type="button" class="btn" @click="delEd">{{ t('common.remove') }}</button>
+          <span class="sp"></span>
+          <button type="button" class="btn" @click="ed = null">{{ t('common.cancel') }}</button>
+          <button class="btn primary">{{ t('common.save') }}</button>
+        </div>
+      </form>
+    </div>
   </div>
 </template>
 
@@ -142,14 +197,6 @@ h4 { margin: 6px 0 0; font-size: 13px; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th { text-align: left; font-weight: 600; color: var(--text-muted); font-size: 11px; padding: 4px 6px; white-space: nowrap; } td { padding: 5px 6px; border-top: 1px solid var(--border); white-space: nowrap; }
 .n { text-align: right; } .nm { white-space: normal; min-width: 150px; }
-.tl { list-style: none; margin: 0; padding: 0; font-size: 13px; }
-.tl li { display: flex; align-items: center; gap: 8px; padding: 2px 0; border-top: 1px solid var(--border); }
-.tl li.ro span { min-width: 0; }
-.tl { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); column-gap: 22px; }
-.tl input, .tl select, .ex input { background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 12px; padding: 2px 5px; min-width: 0; box-sizing: border-box; }
-.tl .tm { width: 54px; } .tl .kmi { width: 60px; } .kmw { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; } .tl select { width: 104px; } .ex input { width: 100%; min-width: 120px; } .ex { width: 30%; }
-.tl .g input { width: 48px; } .tl .g { display: flex; align-items: center; gap: 3px; } .tl li.ro .km, .tl li.ro .g { white-space: nowrap; }
-.tl .tmx { font-weight: 600; } .x { background: none; border: none; color: var(--text-muted); cursor: pointer; } .x:hover { color: var(--danger); }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .sp { flex: 1; }
 .badge { font-size: 11px; border: 1px solid var(--accent); color: var(--accent-strong); border-radius: 10px; padding: 1px 8px; }
 .btn.sm { background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 12px; padding: 3px 9px; cursor: pointer; } .btn.add { align-self: flex-start; }
@@ -157,4 +204,21 @@ th { text-align: left; font-weight: 600; color: var(--text-muted); font-size: 11
 tfoot td { border-top: 2px solid var(--border); }
 .tl .km, .tl .g, .muted { color: var(--text-muted); } .tl .caf { color: var(--text-dim); }
 @media (max-width: 720px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
+.modal { position: fixed; inset: 0; background: #0007; display: flex; align-items: center; justify-content: center; z-index: 3000; padding: 16px; }
+.dialog { background: var(--panel-bg, var(--surface)); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px; width: 360px; max-width: 100%; box-shadow: var(--shadow); } .dialog h3 { margin: 0 0 6px; }
+
+.hd { display: flex; align-items: center; justify-content: space-between; } .hd h4 { margin: 0; }
+.tl { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.tl li { display: grid; grid-template-columns: 46px 70px 1fr 56px 24px; gap: 8px; align-items: center; padding: 3px 0; border-top: 1px solid var(--border); }
+.tl li.aid { background: var(--surface-alt); border-left: 3px solid #f59e0b; padding-left: 6px; border-radius: 3px; }
+.tl .what small { display: block; color: var(--text-muted); font-size: 11px; font-weight: normal; }
+.tl .tm { font-weight: 600; } .tl .g { text-align: right; }
+tr.bad td { color: #b45309; }
+.bag { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.sug { margin: 0; color: var(--text-dim); } .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.chips li { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 12px; padding: 1px 4px 1px 10px; display: inline-flex; align-items: center; gap: 2px; }
+.addit { display: flex; gap: 6px; } .addit input { flex: 1; min-width: 0; background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 12px; padding: 3px 7px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; margin: 8px 0; } .row.end { justify-content: flex-end; align-items: center; } .row label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.dialog input, .dialog select { background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: inherit; padding: 4px 7px; width: 110px; }
+.btn { background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 13px; padding: 5px 12px; cursor: pointer; } .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 </style>
