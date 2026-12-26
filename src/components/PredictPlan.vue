@@ -4,7 +4,7 @@
 import { computed } from 'vue'
 import { t } from '../i18n'
 import { hm } from '../utils/predictGeo'
-import { legsFor, totalsOf, packsFor, kmAtTime } from '../utils/planCalc'
+import { legsFor, totalsOf, packsFor, kmAtTime, timeAtKm } from '../utils/planCalc'
 
 const props = defineProps({
   plan: { type: Object, required: true }, // as generated
@@ -12,8 +12,9 @@ const props = defineProps({
   trace: { type: Object, required: true },
   edited: { type: Boolean, default: false },
   viewOriginal: { type: Boolean, default: false },
+  bagExtras: { type: Object, default: () => ({}) }, // km -> free text typed for that drop bag
 })
-const emit = defineEmits(['update:events', 'toggle-original', 'reset'])
+const emit = defineEmits(['update:events', 'toggle-original', 'reset', 'bag-extra'])
 const kmf = (k) => (Math.round(k * 10) / 10).toString()
 const place = (km, name) => (name ? `${name} (${kmf(km)})` : kmf(km))
 const legs = computed(() => legsFor(props.plan, props.events))
@@ -38,6 +39,7 @@ const totalS = computed(() => props.trace.t[props.trace.t.length - 1])
 const sorted = (arr) => arr.slice().sort((a, b) => a.tS - b.tS)
 function update(i, patch) { const arr = props.events.map((e, j) => (j === i ? { ...e, ...patch } : e)); emit('update:events', sorted(arr)) }
 function setTime(i, txt) { const s = parseClock(txt); if (s == null || s < 0 || s > totalS.value) return; update(i, { tS: s, km: kmAtTime(props.trace, s) }) }
+function setKm(i, v) { const km = Number(v); if (!(km >= 0) || km * 1000 > props.trace.step * (props.trace.t.length - 1)) return; update(i, { km, tS: timeAtKm(props.trace, km) }) }
 function setKind(i, kind) { const g = kind === 'gel' ? props.plan.items.gelCarbsG : props.plan.items.foodCarbsG; update(i, { kind, carbsG: g }) }
 function setG(i, v) { const g = Number(v); if (g >= 0) update(i, { carbsG: g }) }
 function remove(i) { emit('update:events', props.events.filter((_, j) => j !== i)) }
@@ -73,7 +75,7 @@ const kindLabel = (k) => t('plan.k_' + k)
       <li v-for="(e, i) in events" :key="i" :class="{ ro: !editable }">
         <template v-if="editable">
           <input class="tm mono" :value="clock(e.tS)" @change="setTime(i, $event.target.value)" :title="t('plan.timeHint')" />
-          <span class="mono km">km {{ kmf(e.km) }}</span>
+          <span class="kmw"><input class="kmi mono" type="number" min="0" step="0.1" :value="kmf(e.km)" @change="setKm(i, $event.target.value)" :title="t('plan.kmHint')" /> km</span>
           <select :value="e.kind" @change="setKind(i, $event.target.value)"><option value="gel">{{ kindLabel('gel') }}</option><option value="food">{{ kindLabel('food') }}</option><option value="station">{{ kindLabel('station') }}</option></select>
           <span class="g"><input type="number" min="0" :value="e.carbsG" @change="setG(i, $event.target.value)" /> g</span>
           <button class="x" :title="t('common.remove')" @click="remove(i)">✕</button>
@@ -113,11 +115,12 @@ const kindLabel = (k) => t('plan.k_' + k)
       <p class="hint">{{ t('plan.packsHint') }}</p>
       <div class="scroll">
         <table>
-          <thead><tr><th>{{ t('plan.packFrom') }}</th><th class="n">{{ t('plan.gels') }}</th><th class="n">{{ t('plan.food') }}</th><th class="n">{{ t('plan.drink') }}</th><th class="n">ml</th><th class="n">Na mg</th></tr></thead>
+          <thead><tr><th>{{ t('plan.packFrom') }}</th><th class="n">{{ t('plan.gels') }}</th><th class="n">{{ t('plan.food') }}</th><th class="n">{{ t('plan.drink') }}</th><th class="n">ml</th><th class="n">Na mg</th><th>{{ t('plan.bagExtra') }}</th></tr></thead>
           <tbody>
             <tr v-for="(p, i) in packs" :key="i">
               <td class="nm">{{ p.atKm === 0 ? t('plan.fromStart') : place(p.atKm, p.name) }} → {{ kmf(p.toKm) }}</td>
               <td class="n mono">{{ p.gels || '' }}</td><td class="n mono">{{ p.food || '' }}</td><td class="n mono">{{ p.drinkCarbsG }} g</td><td class="n mono">{{ p.fluidMl }}</td><td class="n mono">{{ p.sodiumMg }}</td>
+              <td class="ex"><input v-if="p.atKm > 0" type="text" :value="bagExtras[p.atKm] || ''" :placeholder="t('predict.bagExtraPh')" @change="emit('bag-extra', { km: p.atKm, text: $event.target.value })" /></td>
             </tr>
           </tbody>
         </table>
@@ -140,9 +143,12 @@ table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th { text-align: left; font-weight: 600; color: var(--text-muted); font-size: 11px; padding: 4px 6px; white-space: nowrap; } td { padding: 5px 6px; border-top: 1px solid var(--border); white-space: nowrap; }
 .n { text-align: right; } .nm { white-space: normal; min-width: 150px; }
 .tl { list-style: none; margin: 0; padding: 0; font-size: 13px; }
-.tl li { display: grid; grid-template-columns: 64px 76px 1fr 82px 24px; gap: 8px; align-items: center; padding: 3px 0; border-top: 1px solid var(--border); }
-.tl input, .tl select { background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 12.5px; padding: 3px 5px; min-width: 0; width: 100%; }
-.tl .g input { width: 52px; } .tl .g { display: flex; align-items: center; gap: 3px; justify-content: flex-end; }
+.tl li { display: flex; align-items: center; gap: 8px; padding: 2px 0; border-top: 1px solid var(--border); }
+.tl li.ro span { min-width: 0; }
+.tl { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); column-gap: 22px; }
+.tl input, .tl select, .ex input { background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 12px; padding: 2px 5px; min-width: 0; box-sizing: border-box; }
+.tl .tm { width: 54px; } .tl .kmi { width: 60px; } .kmw { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; } .tl select { width: 104px; } .ex input { width: 100%; min-width: 120px; } .ex { width: 30%; }
+.tl .g input { width: 48px; } .tl .g { display: flex; align-items: center; gap: 3px; } .tl li.ro .km, .tl li.ro .g { white-space: nowrap; }
 .tl .tmx { font-weight: 600; } .x { background: none; border: none; color: var(--text-muted); cursor: pointer; } .x:hover { color: var(--danger); }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .sp { flex: 1; }
 .badge { font-size: 11px; border: 1px solid var(--accent); color: var(--accent-strong); border-radius: 10px; padding: 1px 8px; }

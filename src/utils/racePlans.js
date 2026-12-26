@@ -1,11 +1,12 @@
-// Saved race plans. Kept in this browser (localStorage) and, when signed in to Dropbox, in /race-plans.json
-// so they follow the person. A plan stores the route (thinned), the inputs, the plan as the predictor
-// generated it ("original") and the person's edits to the intake list.
+// Saved race plans. Source of truth: Dropbox (/race-plans/<id>.json + /race-plans/index.json) when signed in;
+// this browser keeps a cache (and is the only store when signed out). The list works from the small index
+// (id, name, route, km, time, date), a plan's full content is fetched when opened.
 import { useAuthStore } from '../stores/auth'
 
-const KEY = 'ah-race-plans'
-const rd = () => { try { const v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : [] } catch (e) { return [] } }
-const wr = (plans) => { try { localStorage.setItem(KEY, JSON.stringify(plans)); return true } catch (e) { return false } }
+const IDX_KEY = 'ah-race-plans-idx', BODY_KEY = 'ah-race-plan:', LEGACY_KEY = 'ah-race-plans'
+const rd = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d } catch (e) { return d } }
+const wr = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true } catch (e) { return false } }
+const signedIn = () => useAuthStore().status === 'signed-in'
 
 // keeps one point every >= 100 m (the first and last always)
 export function thinRoute(route) {
@@ -17,31 +18,66 @@ export function thinRoute(route) {
   return { d, e, ll: route.ll ? ll : null }
 }
 
+export const metaOf = (p) => ({
+  id: p.id, name: p.name, routeName: p.routeName || '', savedAt: p.savedAt || 0,
+  km: p.original?.route?.distanceKm ?? (p.route?.d ? p.route.d[p.route.d.length - 1] / 1000 : 0),
+  timeS: p.original?.time?.p50 ?? null, edited: !!p.events,
+})
 const byDate = (a, b) => (b.savedAt || 0) - (a.savedAt || 0)
-const merge = (a, b) => { const m = new Map(); for (const p of [...a, ...b]) { const o = m.get(p.id); if (!o || (p.savedAt || 0) > (o.savedAt || 0)) m.set(p.id, p) } return [...m.values()].sort(byDate) }
+let index = null
+const setIndex = (list) => { index = list.slice().sort(byDate); wr(IDX_KEY, index); return index }
+export function localIndex() { return (index ||= rd(IDX_KEY, []).sort(byDate)) }
 
-let cache = null
-export function localPlans() { return (cache ||= rd().sort(byDate)) }
-
-// local + Dropbox merged (newer wins); a failure to reach Dropbox just leaves the local list
-export async function loadPlans() {
-  let remote = null
-  try { remote = await useAuthStore().loadRacePlans() } catch (e) { console.warn('[activities-heatmap] race plans:', e) }
-  cache = merge(rd(), remote || [])
-  wr(cache)
-  return cache
+async function migrateLegacy() {
+  // old formats: one localStorage array / one Dropbox file with whole plans
+  const found = []
+  const old = rd(LEGACY_KEY, null)
+  if (Array.isArray(old)) found.push(...old)
+  if (signedIn()) { try { const r = await useAuthStore().racePlanLegacy(); if (Array.isArray(r)) found.push(...r) } catch (e) { /* ignore */ } }
+  if (!found.length) return false
+  const have = new Set(localIndex().map((m) => m.id))
+  for (const p of found) if (p?.id && !have.has(p.id)) { wr(BODY_KEY + p.id, p); localIndex().push(metaOf(p)); have.add(p.id) }
+  setIndex(localIndex())
+  try { localStorage.removeItem(LEGACY_KEY) } catch (e) { /* ignore */ }
+  return true
 }
 
-async function persist(plans) {
-  cache = plans
-  const okLocal = wr(plans)
-  let okCloud = true
-  try { await useAuthStore().syncRacePlans(plans) } catch (e) { okCloud = false }
-  return { local: okLocal, cloud: okCloud }
+// local + Dropbox merged (newer wins). Plans that exist only here are pushed to Dropbox.
+export async function loadIndex() {
+  const migrated = await migrateLegacy()
+  if (!signedIn()) return localIndex()
+  const auth = useAuthStore()
+  try {
+    const remote = (await auth.racePlanIndex()) || []
+    const m = new Map(remote.map((x) => [x.id, x]))
+    const toPush = []
+    for (const l of localIndex()) { const r = m.get(l.id); if (!r || (l.savedAt || 0) > (r.savedAt || 0)) { m.set(l.id, l); toPush.push(l.id) } }
+    const merged = setIndex([...m.values()])
+    for (const id of toPush) { const body = rd(BODY_KEY + id, null); if (body) await auth.racePlanPut(body, merged) }
+    if (migrated) { await auth.racePlanPut(null, merged); await auth.racePlanLegacyDone() }
+  } catch (e) { console.warn('[activities-heatmap] race plans:', e) }
+  return localIndex()
+}
+
+export async function getPlan(id) {
+  const meta = localIndex().find((m) => m.id === id)
+  const cached = rd(BODY_KEY + id, null)
+  if (cached && (!meta || (cached.savedAt || 0) >= (meta.savedAt || 0))) return cached
+  if (signedIn()) { try { const p = await useAuthStore().racePlanGet(id); if (p) { wr(BODY_KEY + id, p); return p } } catch (e) { /* ignore */ } }
+  return cached
 }
 
 export async function savePlan(plan) {
-  const all = localPlans().filter((p) => p.id !== plan.id)
-  return persist([{ ...plan, savedAt: Date.now() }, ...all].sort(byDate))
+  const full = { ...plan, savedAt: Date.now() }
+  const local = wr(BODY_KEY + full.id, full)
+  const list = setIndex([metaOf(full), ...localIndex().filter((m) => m.id !== full.id)])
+  let cloud = false
+  if (signedIn()) { try { await useAuthStore().racePlanPut(full, list); cloud = true } catch (e) { console.warn(e) } }
+  return { local, cloud, signedIn: signedIn() }
 }
-export async function deletePlan(id) { return persist(localPlans().filter((p) => p.id !== id)) }
+
+export async function deletePlan(id) {
+  try { localStorage.removeItem(BODY_KEY + id) } catch (e) { /* ignore */ }
+  const list = setIndex(localIndex().filter((m) => m.id !== id))
+  if (signedIn()) { try { await useAuthStore().racePlanRemove(id, list) } catch (e) { console.warn(e) } }
+}

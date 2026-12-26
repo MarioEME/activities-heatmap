@@ -25,8 +25,8 @@ export function parseAid(text) {
     const rest = (m[3] || '').trim()
     out.push({
       km: Number(m[1].replace(',', '.')), minutes: Number(m[2].replace(',', '.')),
-      name: rest.replace(/\b(food|comida|solid\w*|saco|bag|dropbag|nowater|sem\s?agua|sem\s?água)\b/gi, '').replace(/[;,]+\s*$/g, '').trim(),
-      food: /\b(food|comida|solid\w*)\b/i.test(rest), bag: /\b(saco|bag|dropbag)\b/i.test(rest), water: !/\b(nowater|sem\s?agua|sem\s?água)\b/i.test(rest),
+      desc: rest.replace(/\b(food|comida|solid\w*|saco|bag|dropbag|nowater|sem\s?agua|sem\s?água)\b/gi, '').replace(/[;,]+\s*$/g, '').trim(),
+      bagExtra: '', food: /\b(food|comida|solid\w*)\b/i.test(rest), bag: /\b(saco|bag|dropbag)\b/i.test(rest), water: !/\b(nowater|sem\s?agua|sem\s?água)\b/i.test(rest),
     })
   }
   return out.filter((a) => a.km > 0).sort((a, b) => a.km - b.km)

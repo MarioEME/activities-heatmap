@@ -413,15 +413,23 @@ export async function uploadTags(accessToken, tags) {
   return uploadJson(accessToken, TAGS_FILE_PATH, tags)
 }
 
-// Saved race plans: [{ id, name, savedAt, ... }]. One small file; null = none saved yet.
-export const RACE_PLANS_FILE_PATH = '/race-plans.json'
-export async function downloadRacePlans(accessToken) {
-  const raw = await downloadJson(accessToken, RACE_PLANS_FILE_PATH)
+// Saved race plans (Prediction page): one small file per plan plus an index with just enough to list/search them,
+// so hundreds of plans stay cheap to list. The old single file is only read to migrate it.
+export const RACE_PLANS_DIR = '/race-plans'
+export const LEGACY_RACE_PLANS_FILE = '/race-plans.json'
+export async function downloadRacePlanIndex(accessToken) {
+  const raw = await downloadJson(accessToken, `${RACE_PLANS_DIR}/index.json`)
   return Array.isArray(raw) ? raw : null
 }
-export async function uploadRacePlans(accessToken, plans) {
-  return uploadJson(accessToken, RACE_PLANS_FILE_PATH, plans)
+export const uploadRacePlanIndex = (accessToken, index) => uploadJson(accessToken, `${RACE_PLANS_DIR}/index.json`, index)
+export const downloadRacePlan = (accessToken, id) => downloadJson(accessToken, `${RACE_PLANS_DIR}/${id}.json`)
+export const uploadRacePlan = (accessToken, plan) => uploadJson(accessToken, `${RACE_PLANS_DIR}/${plan.id}.json`, plan)
+export const deleteRacePlan = (accessToken, id) => deletePath(accessToken, `${RACE_PLANS_DIR}/${id}.json`)
+export async function downloadLegacyRacePlans(accessToken) {
+  const raw = await downloadJson(accessToken, LEGACY_RACE_PLANS_FILE)
+  return Array.isArray(raw) ? raw : null
 }
+export const deleteLegacyRacePlans = (accessToken) => deletePath(accessToken, LEGACY_RACE_PLANS_FILE)
 
 // Activity types: [{ name, aliases: [other spellings] }]. Activities keep the
 // canonical name in `type`; an incoming type that matches an alias is turned
@@ -530,7 +538,7 @@ export const downloadHeatmapFile = (accessToken) => downloadBytes(accessToken, H
 export const uploadHeatmapFile = (accessToken, bytes) => uploadBytes(accessToken, HEATMAP_FILE_PATH, bytes)
 
 export async function deleteData(accessToken) {
-  for (const path of [RACE_PLANS_FILE_PATH, EFFORTS_FILE_PATH, HEATMAP_FILE_PATH, DATA_FILE_PATH, FILTERS_FILE_PATH, INDEX_FILE_PATH, TRASH_FILE_PATH, META_FILE_PATH, TAGS_FILE_PATH, TYPES_FILE_PATH, GEAR_FILE_PATH, TRACKS_FILE_PATH, TRACKS_DIR]) {
+  for (const path of [RACE_PLANS_DIR, LEGACY_RACE_PLANS_FILE, EFFORTS_FILE_PATH, HEATMAP_FILE_PATH, DATA_FILE_PATH, FILTERS_FILE_PATH, INDEX_FILE_PATH, TRASH_FILE_PATH, META_FILE_PATH, TAGS_FILE_PATH, TYPES_FILE_PATH, GEAR_FILE_PATH, TRACKS_FILE_PATH, TRACKS_DIR]) {
     await deletePath(accessToken, path).catch(() => {}) // best-effort — a path that was never created 404s, which is fine
   }
 }

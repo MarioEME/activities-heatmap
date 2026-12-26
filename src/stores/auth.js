@@ -6,7 +6,7 @@ import {
   getCurrentAccount, getFileMeta, setUnauthorizedHandler,
   listInboxFiles, movePath, INBOX_DONE_PATH, downloadBytes,
   downloadIndex, uploadIndex, downloadTrash, uploadTrash, downloadMeta, uploadMeta,
-  downloadFilters, uploadFilters, downloadLegacyData, downloadTags, uploadTags, downloadRacePlans, uploadRacePlans, downloadTypes, uploadTypes, downloadGear, uploadGear, trackFileExists, downloadTrackFile, uploadTrackFile, deleteOldTrackFormats, downloadHeatmapFile, uploadHeatmapFile, downloadEffortsFile, uploadEffortsFile,
+  downloadFilters, uploadFilters, downloadLegacyData, downloadTags, uploadTags, downloadRacePlanIndex, uploadRacePlanIndex, downloadRacePlan, uploadRacePlan, deleteRacePlan, downloadLegacyRacePlans, deleteLegacyRacePlans, downloadTypes, uploadTypes, downloadGear, uploadGear, trackFileExists, downloadTrackFile, uploadTrackFile, deleteOldTrackFormats, downloadHeatmapFile, uploadHeatmapFile, downloadEffortsFile, uploadEffortsFile,
 } from '../utils/dropboxSync'
 import { uploadOriginalFiles, downloadOriginalFile } from '../utils/dropboxFiles'
 import { INDEX_FILE_PATH } from '../dropboxConfig'
@@ -453,16 +453,38 @@ export const useAuthStore = defineStore('auth', {
       }
     },
 
-    // Saved race plans (Prediction page): one small file. Returns null when not signed in or nothing is saved.
-    async loadRacePlans() {
+    // Saved race plans (Prediction page): an index plus one file per plan (see dropboxSync.js).
+    async racePlanIndex() {
       if (this.status !== 'signed-in') return null
       await this._ensureFreshToken({ refreshToken: this._refreshToken })
-      return downloadRacePlans(this._accessToken)
+      return downloadRacePlanIndex(this._accessToken)
     },
-    async syncRacePlans(plans) {
+    async racePlanGet(id) {
+      if (this.status !== 'signed-in') return null
+      await this._ensureFreshToken({ refreshToken: this._refreshToken })
+      return downloadRacePlan(this._accessToken, id)
+    },
+    async racePlanPut(plan, index) {
       if (this.status !== 'signed-in') return
       await this._ensureFreshToken({ refreshToken: this._refreshToken })
-      await uploadRacePlans(this._accessToken, plans)
+      if (plan) await uploadRacePlan(this._accessToken, plan)
+      await uploadRacePlanIndex(this._accessToken, index)
+    },
+    async racePlanRemove(id, index) {
+      if (this.status !== 'signed-in') return
+      await this._ensureFreshToken({ refreshToken: this._refreshToken })
+      await deleteRacePlan(this._accessToken, id).catch(() => {})
+      await uploadRacePlanIndex(this._accessToken, index)
+    },
+    async racePlanLegacy() { // old single-file format: returns its plans once and removes it
+      if (this.status !== 'signed-in') return null
+      await this._ensureFreshToken({ refreshToken: this._refreshToken })
+      const old = await downloadLegacyRacePlans(this._accessToken)
+      return old
+    },
+    async racePlanLegacyDone() {
+      if (this.status !== 'signed-in') return
+      await deleteLegacyRacePlans(this._accessToken).catch(() => {})
     },
 
     // Activity types and their aliases: one small file too.

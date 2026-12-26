@@ -2,14 +2,14 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useActivitiesStore } from '../stores/activities'
 import { t } from '../i18n'
-import { savedServerUrl, saveServerUrl, normalizeUrl, checkServer, activityFeatures, runPredict, runBacktest } from '../utils/predictorClient'
+import { savedServerUrl, saveServerUrl, normalizeUrl, checkServer, activityFeatures, runPredict } from '../utils/predictorClient'
 import { seriesFromBytes } from '../utils/predictorSeries'
 import PredictMap from '../components/PredictMap.vue'
 import PredictChart from '../components/PredictChart.vue'
 import PredictPlan from '../components/PredictPlan.vue'
 import { parseAid } from '../utils/predictGeo'
 import { setLeaveGuard } from '../utils/leaveGuard'
-import { loadPlans, localPlans, savePlan, deletePlan, thinRoute } from '../utils/racePlans'
+import { loadIndex, localIndex, getPlan, savePlan, deletePlan, thinRoute } from '../utils/racePlans'
 import { sourceFileExtension } from '../utils/gpxExport'
 import { isPaceSport } from '../utils/sport'
 import { checkActivity } from '../utils/suspicious'
@@ -51,11 +51,13 @@ const raceType = ref(saved.raceType || 'auto')
 const athlete = ref({ weightKg: '', carbsPerHour: '', fluidPerHour: '', sodiumPerHour: '', gelCarbsG: '', foodCarbsG: '', bottleMl: '', caffeineMgPerKg: '', solids: 'auto', ...(saved.athlete || {}) })
 watch([raceType, athlete], () => { try { localStorage.setItem(FORM_KEY, JSON.stringify({ raceType: raceType.value, athlete: athlete.value })) } catch (e) { /* ignore */ } }, { deep: true })
 const aidPaste = ref(''), showPaste = ref(false)
-function addAid() { const last = aid.value[aid.value.length - 1]; aid.value.push({ km: last ? Math.round((Number(last.km) + 10) * 10) / 10 : 10, minutes: 3, name: '', water: true, food: false, bag: false }) }
+function addAid() { const last = aid.value[aid.value.length - 1]; aid.value.push({ km: last ? Math.round((Number(last.km) + 10) * 10) / 10 : 10, minutes: 3, desc: '', water: true, food: false, bag: false, bagExtra: '' }) }
 function removeAid(i) { aid.value.splice(i, 1) }
 function applyPaste() { const rows = parseAid(aidPaste.value); if (rows.length) { aid.value = rows; showPaste.value = false; aidPaste.value = '' } }
-const validAid = computed(() => aid.value.filter((a) => Number(a.km) > 0).map((a) => ({ km: Number(a.km), minutes: Number(a.minutes) || 0, name: a.name || '', water: a.water !== false, food: !!a.food, bag: !!a.bag })).sort((x, y) => x.km - y.km))
+const validAid = computed(() => aid.value.filter((a) => Number(a.km) > 0).map((a) => ({ km: Number(a.km), minutes: Number(a.minutes) || 0, name: a.desc || a.name || '', bagExtra: a.bagExtra || '', water: a.water !== false, food: !!a.food, bag: !!a.bag })).sort((x, y) => x.km - y.km))
 const showInfo = ref(false)
+const bagExtras = computed(() => Object.fromEntries(aid.value.filter((a) => a.bag && Number(a.km) > 0).map((a) => [Number(a.km), a.bagExtra || ''])))
+function setBagExtra({ km, text }) { const a = aid.value.find((x) => x.bag && Number(x.km) === km); if (a) a.bagExtra = text }
 const hoverM = ref(null), tab = ref('activity')
 const leftOpen = ref(true)
 
@@ -66,11 +68,16 @@ const origEvents = computed(() => prediction.value?.plan?.events || [])
 const shownEvents = computed(() => (viewOriginal.value || !planEvents.value ? origEvents.value : planEvents.value))
 function editEvents(arr) { planEvents.value = arr }
 function resetEvents() { planEvents.value = null; viewOriginal.value = false }
-const plans = ref(localPlans()), showPlans = ref(false), showSave = ref(false)
+const plans = ref(localIndex()), showPlans = ref(false), showSave = ref(false)
+const planQuery = ref(''), planPage = ref(0), PAGE = 8
+const filteredPlans = computed(() => { const q = planQuery.value.trim().toLowerCase(); return q ? plans.value.filter((p) => `${p.name} ${p.routeName}`.toLowerCase().includes(q)) : plans.value })
+const pageCount = computed(() => Math.max(1, Math.ceil(filteredPlans.value.length / PAGE)))
+const pagePlans = computed(() => filteredPlans.value.slice(planPage.value * PAGE, planPage.value * PAGE + PAGE))
+watch([planQuery, showPlans], () => { planPage.value = 0 })
 const currentPlanId = ref(''), planName = ref(''), savedSnap = ref(''), saveNote = ref('')
 const snapshot = () => JSON.stringify([routeName.value, route.value?.d?.length || 0, aid.value, athlete.value, raceType.value, tempC.value, planEvents.value, prediction.value?.time?.p50 || 0, planName.value])
 const dirty = computed(() => !!route.value && snapshot() !== savedSnap.value)
-onMounted(() => { setLeaveGuard(() => dirty.value); loadPlans().then((p) => { plans.value = p }) })
+onMounted(() => { setLeaveGuard(() => dirty.value); loadIndex().then((p) => { plans.value = p }) })
 onBeforeUnmount(() => setLeaveGuard(null))
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
 function openSave() { if (!route.value) return; if (!planName.value) planName.value = routeName.value.replace(/\.(gpx|fit|tcx)$/i, ''); saveNote.value = ''; showSave.value = true }
@@ -84,33 +91,35 @@ async function doSave(asNew) {
     original: p ? { time: p.time, checkpoints: p.checkpoints, trace: p.trace, plan: p.plan, route: p.route } : null,
     events: planEvents.value,
   })
-  plans.value = localPlans(); currentPlanId.value = id; savedSnap.value = snapshot(); showSave.value = false
+  plans.value = localIndex(); currentPlanId.value = id; savedSnap.value = snapshot(); showSave.value = false
   if (!r.local && !r.cloud) error.value = t('predict.saveFailed')
-  else if (!r.cloud) error.value = t('predict.savedLocalOnly')
+  else if (r.signedIn && !r.cloud) error.value = t('predict.savedLocalOnly')
   else error.value = ''
 }
 function resetAll() {
-  route.value = null; routeName.value = ''; routeSource.value = ''; prediction.value = null; result.value = null; backtestRes.value = null
+  route.value = null; routeName.value = ''; routeSource.value = ''; prediction.value = null; result.value = null
   aid.value = []; planEvents.value = null; viewOriginal.value = false; currentPlanId.value = ''; planName.value = ''; savedSnap.value = ''; hoverM.value = null
 }
 function newPlan() { if (dirty.value && !window.confirm(t('predict.leaveConfirm'))) return; resetAll(); showPlans.value = false }
-function openPlan(p) {
+async function openPlan(meta) {
   if (dirty.value && !window.confirm(t('predict.leaveConfirm'))) return
+  const p = await getPlan(meta.id)
+  if (!p) { error.value = t('predict.openFailed'); return }
   resetAll()
   route.value = p.route; routeName.value = p.routeName || p.name
-  aid.value = (p.aid || []).map((a) => ({ ...a })); athlete.value = { ...athlete.value, ...(p.athlete || {}) }; raceType.value = p.raceType || 'auto'; tempC.value = p.tempC ?? ''
+  aid.value = (p.aid || []).map((a) => ({ ...a, desc: a.desc ?? a.name ?? '' })); athlete.value = { ...athlete.value, ...(p.athlete || {}) }; raceType.value = p.raceType || 'auto'; tempC.value = p.tempC ?? ''
   prediction.value = p.original ? { ...p.original } : null
   planEvents.value = p.events || null; currentPlanId.value = p.id; planName.value = p.name
   tab.value = prediction.value ? 'plan' : 'activity'
   savedSnap.value = snapshot(); showPlans.value = false; error.value = ''
 }
-async function removePlan(p) { if (!window.confirm(t('predict.deletePlan', { name: p.name }))) return; await deletePlan(p.id); plans.value = localPlans(); if (currentPlanId.value === p.id) currentPlanId.value = '' }
+async function removePlan(p) { if (!window.confirm(t('predict.deletePlan', { name: p.name }))) return; await deletePlan(p.id); plans.value = localIndex(); if (currentPlanId.value === p.id) currentPlanId.value = '' }
 const fmtDate = (ms) => new Date(ms).toLocaleDateString()
 const types = ref([]) // empty = all
 const windowMonths = ref(36), halfLife = ref(12), maxDetailed = ref(60)
 const excludedIds = ref([]), includeIds = ref([])
 
-const busy = ref(false), progress = ref(''), result = ref(null), prediction = ref(null), backtestRes = ref(null), error = ref('')
+const busy = ref(false), progress = ref(''), result = ref(null), prediction = ref(null), error = ref('')
 
 const routeChoices = computed(() => store.activities.filter((a) => a.hasTrack && a.sourceFile).slice().sort((x, y) => (y.date || 0) - (x.date || 0)).slice(0, 300))
 
@@ -185,7 +194,7 @@ async function run() {
   if (!online.value) { askServer.value = true; return }
   if (!route.value) { error.value = t('predict.needRoute'); return }
   if (planEvents.value && !window.confirm(t('predict.discardEdits'))) return
-  busy.value = true; error.value = ''; backtestRes.value = null
+  busy.value = true; error.value = ''
   try {
     const activities = await withSeries()
     progress.value = t('predict.computing')
@@ -201,16 +210,6 @@ async function run() {
   } catch (e) { error.value = e.message; online.value = false }
   finally { busy.value = false; progress.value = '' }
 }
-async function validate() {
-  if (!online.value) { askServer.value = true; return }
-  busy.value = true; error.value = ''
-  try {
-    const activities = await withSeries()
-    progress.value = t('predict.computing')
-    backtestRes.value = await runBacktest(serverUrl.value, { activities, settings: settingsPayload(), limit: 30 })
-  } catch (e) { error.value = e.message }
-  finally { busy.value = false; progress.value = '' }
-}
 function exclude(id) { if (!excludedIds.value.includes(id)) excludedIds.value.push(id); run() }
 function restore(id) { excludedIds.value = excludedIds.value.filter((x) => x !== id); run() }
 function include(id) { if (!includeIds.value.includes(id)) includeIds.value.push(id); run() }
@@ -218,21 +217,7 @@ function toggleType(name) { types.value = types.value.includes(name) ? types.val
 
 const hhmm = (s) => { const m = Math.round(s / 60); return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}` }
 const pace = (s, km) => { const p = s / 60 / km; return `${Math.floor(p)}:${String(Math.round((p % 1) * 60)).padStart(2, '0')}` }
-const paramRows = computed(() => {
-  const m = prediction.value?.model
-  if (!m) return []
-  const T = prediction.value.time.p50 / 3600
-  const slow = (1 - Math.exp(m.params.aT.mean * Math.log1p(T))) * 100
-  return [
-    { k: t('predict.pFlat'), v: `${m.flatKmh.toFixed(1)} km/h` },
-    { k: t('predict.pFatigue', { h: Math.round(T) }), v: `-${slow.toFixed(0)} %` },
-    { k: t('predict.pDescent'), v: `${(m.params.aDn.mean * 100).toFixed(1)} % / 1000 m D−` },
-    { k: t('predict.pNoise'), v: `±${(m.sigmaDay * 100).toFixed(0)} %` },
-    { k: t('predict.pData'), v: t('predict.pDataV', { a: m.nActivities, w: m.nWindows, h: m.trainedHours.toFixed(1) }) },
-  ]
-})
 
-const maxBin = computed(() => Math.max(1, ...(result.value?.bins || []).map((b) => b.count)))
 const pct = (x) => Math.round(x * 100)
 const h1 = (x) => (Math.round(x * 10) / 10).toString()
 const warnText = (w) => {
@@ -255,7 +240,6 @@ const warnText = (w) => {
       <span class="spacer"></span>
       <button class="btn sm" @click="showPlans = true">{{ t('predict.plans') }}<span v-if="plans.length" class="cnt"> {{ plans.length }}</span></button>
       <button class="btn sm" :disabled="!route" @click="openSave">{{ t('common.save') }}<span v-if="dirty" class="dot" :title="t('predict.unsaved')"></span></button>
-      <button class="btn sm" :title="leftOpen ? t('predict.collapse') : t('predict.expand')" @click="leftOpen = !leftOpen">{{ leftOpen ? '«' : '»' }}</button>
       <span class="conn mono" :class="{ on: online }">{{ online ? t('predict.connected') : t('predict.offline') }}</span>
       <button class="btn" @click="askServer = true">{{ t('predict.server') }}</button>
     </div>
@@ -282,15 +266,17 @@ const warnText = (w) => {
       <p v-if="route" class="hint"><b>{{ routeName }}</b> · {{ routeKm.toFixed(1) }} km · D+ {{ Math.round(routeGain) }} m</p>
       <p v-if="routeErr" class="err">{{ routeErr }}</p>
       <h3>{{ t('predict.aidTitle') }}</h3>
-      <p class="hint">{{ t('predict.aidHint') }}</p>
       <div v-for="(a, i) in aid" :key="i" class="aidrow">
-        <label>km<input type="number" min="0" step="0.1" v-model.number="a.km" /></label>
-        <label>{{ t('predict.aidMin') }}<input type="number" min="0" step="0.5" v-model.number="a.minutes" /></label>
-        <label class="nmf">{{ t('predict.aidName') }}<input type="text" v-model="a.name" :placeholder="t('predict.aid')" /></label>
-        <label class="ck"><input type="checkbox" v-model="a.water" />{{ t('predict.aidWater') }}</label>
-        <label class="ck"><input type="checkbox" v-model="a.food" />{{ t('predict.aidFood') }}</label>
-        <label class="ck" :title="t('predict.aidBagHint')"><input type="checkbox" v-model="a.bag" />{{ t('predict.aidBag') }}</label>
-        <button class="link" :title="t('common.remove')" @click="removeAid(i)">✕</button>
+        <div class="ar1">
+          <label>km<input type="number" min="0" step="0.1" v-model.number="a.km" /></label>
+          <label>{{ t('predict.aidMin') }}<input type="number" min="0" step="0.5" v-model.number="a.minutes" /></label>
+          <label class="ck"><input type="checkbox" v-model="a.water" />{{ t('predict.aidWater') }}</label>
+          <label class="ck"><input type="checkbox" v-model="a.food" />{{ t('predict.aidFood') }}</label>
+          <label class="ck" :title="t('predict.aidBagHint')"><input type="checkbox" v-model="a.bag" />{{ t('predict.aidBag') }}</label>
+          <button class="link" :title="t('common.remove')" @click="removeAid(i)">✕</button>
+        </div>
+        <input class="desc" type="text" v-model="a.desc" :placeholder="t('predict.aidDesc')" />
+        <input v-if="a.bag" class="desc" type="text" v-model="a.bagExtra" :placeholder="t('predict.bagExtraPh')" />
       </div>
       <div class="row">
         <button class="btn" @click="addAid">+ {{ t('predict.aidAdd') }}</button>
@@ -339,7 +325,6 @@ const warnText = (w) => {
       </div>
       <div class="row">
         <button class="btn primary" :disabled="busy" @click="run">{{ busy ? (progress || t('predict.running')) : t('predict.predict') }}</button>
-        <button class="btn" :disabled="busy" @click="validate">{{ t('predict.validate') }}</button>
       </div>
       <p v-if="error" class="err">{{ error }}</p>
     </section>
@@ -353,25 +338,6 @@ const warnText = (w) => {
         <thead><tr><th>km</th><th class="n">{{ t('predict.clock') }}</th><th class="n">{{ t('predict.range') }}</th></tr></thead>
         <tbody><tr v-for="c in prediction.checkpoints" :key="c.km"><td class="mono">{{ c.km % 1 ? c.km.toFixed(1) : c.km }}</td><td class="n mono"><b>{{ hhmm(c.p50) }}</b></td><td class="n mono">{{ hhmm(c.p10) }} – {{ hhmm(c.p90) }}</td></tr></tbody>
       </table>
-      <h3 v-if="paramRows.length">{{ t('predict.model') }}</h3>
-      <ul v-if="paramRows.length" class="params"><li v-for="r in paramRows" :key="r.k"><span>{{ r.k }}</span><b class="mono">{{ r.v }}</b></li></ul>
-    </section>
-
-    <section v-if="backtestRes" class="card">
-      <h3>{{ t('predict.backtest') }}</h3>
-      <p v-if="!backtestRes.summary" class="hint">{{ t('predict.btNone') }}</p>
-      <template v-else>
-        <section class="stats">
-          <div class="stat"><b class="mono">{{ backtestRes.summary.n }}</b><span>{{ t('predict.btN') }}</span></div>
-          <div class="stat"><b class="mono">{{ backtestRes.summary.medianAbsErrPct.toFixed(1) }}%</b><span>{{ t('predict.btMedian') }}</span></div>
-          <div class="stat"><b class="mono">{{ backtestRes.summary.meanErrPct > 0 ? '+' : '' }}{{ backtestRes.summary.meanErrPct.toFixed(1) }}%</b><span>{{ t('predict.btBias') }}</span></div>
-          <div class="stat"><b class="mono">{{ Math.round(backtestRes.summary.inside80 * 100) }}%</b><span>{{ t('predict.btInside') }}</span></div>
-        </section>
-        <table>
-          <thead><tr><th>{{ t('predict.colName') }}</th><th class="n">km</th><th class="n">{{ t('predict.btActual') }}</th><th class="n">{{ t('predict.btPred') }}</th><th class="n">%</th></tr></thead>
-          <tbody><tr v-for="r in backtestRes.rows" :key="r.id"><td class="nm">{{ r.name }}</td><td class="n mono">{{ r.km.toFixed(1) }}</td><td class="n mono">{{ hhmm(r.actual) }}</td><td class="n mono">{{ hhmm(r.p50) }} <small>({{ hhmm(r.p10) }}–{{ hhmm(r.p90) }})</small></td><td class="n mono" :class="{ out: !r.inside }">{{ r.errPct > 0 ? '+' : '' }}{{ r.errPct.toFixed(1) }}</td></tr></tbody>
-        </table>
-      </template>
     </section>
 
     <template v-if="result">
@@ -387,29 +353,19 @@ const warnText = (w) => {
       </section>
 
       <section class="card">
-        <h3>{{ t('predict.bins') }}</h3>
-        <div v-for="b in result.bins" :key="b.key" class="bin">
-          <span class="bl mono">{{ b.label }}</span>
-          <span class="bar"><i class="all" :style="{ width: (b.count / maxBin) * 100 + '%' }"></i><i class="win" :style="{ width: (b.inWindow / maxBin) * 100 + '%' }"></i></span>
-          <span class="bn mono">{{ b.inWindow }} / {{ b.count }}</span>
-        </div>
-        <p class="legend"><i class="sw win"></i>{{ t('predict.inWindow') }} <i class="sw all"></i>{{ t('predict.all') }}</p>
-      </section>
-
-      <section class="card">
         <h3>{{ t('predict.contributors') }}</h3>
-        <table class="contrib">
-          <thead><tr><th>{{ t('predict.colDate') }}</th><th class="n"></th><th class="n">km</th><th class="n">D+</th><th class="n">{{ t('predict.similarity') }}</th><th class="n">{{ t('predict.age') }}</th><th class="n">{{ t('predict.weight') }}</th><th></th></tr></thead>
+        <div class="scroll"><table class="contrib">
+          <thead><tr><th>{{ t('predict.colDate') }}</th><th class="n"></th><th class="n">km</th><th class="n">D+</th><th class="n">{{ t('predict.similarity') }}</th><th class="n">{{ t('predict.age') }}</th><th class="n">{{ t('predict.weight') }}</th><th class="xc"></th></tr></thead>
           <tbody v-for="r in result.contributors" :key="r.id">
             <tr class="ttl"><td colspan="8" :title="r.name">{{ r.name }}</td></tr>
             <tr class="dat">
               <td class="mono">{{ r.date }}{{ r.forced ? ' ✱' : '' }}</td>
               <td class="n mono">{{ h1(r.hours) }}h</td><td class="n mono">{{ h1(r.distanceKm) }}</td><td class="n mono">{{ r.elevationGain != null ? Math.round(r.elevationGain) : '–' }}</td>
               <td class="n mono">{{ pct(r.similarity) }}%</td><td class="n mono">{{ pct(r.age) }}%</td><td class="n mono"><b>{{ r.weight.toFixed(2) }}</b></td>
-              <td><button class="link" @click="exclude(r.id)">{{ t('predict.exclude') }}</button></td>
+              <td class="xc"><button class="link" :title="t('predict.exclude')" @click="exclude(r.id)">✕</button></td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
         <p v-if="excludedIds.length" class="legend">{{ t('predict.excluded', { n: excludedIds.length }) }}
           <button v-for="id in excludedIds" :key="id" class="link" @click="restore(id)">{{ t('predict.restore') }} #{{ String(id).slice(0, 6) }}</button></p>
       </section>
@@ -425,6 +381,8 @@ const warnText = (w) => {
     </template>
 
     </div>
+
+    <button class="handle" :title="leftOpen ? t('predict.collapse') : t('predict.expand')" @click="leftOpen = !leftOpen">{{ leftOpen ? '‹' : '›' }}</button>
 
     <div class="right">
       <div class="mapbox"><PredictMap :route="route" :trace="prediction?.trace || null" :stations="prediction ? validAid : []" :hover="hoverM" /></div>
@@ -449,7 +407,7 @@ const warnText = (w) => {
           </div>
           <PredictChart :route="route" :trace="prediction?.trace || null" :stations="prediction ? validAid : []" :hover="hoverM" @hover="hoverM = $event" />
         </template>
-        <PredictPlan v-else :plan="prediction.plan" :events="shownEvents" :trace="prediction.trace" :edited="!!planEvents" :view-original="viewOriginal" @update:events="editEvents" @toggle-original="viewOriginal = !viewOriginal" @reset="resetEvents" />
+        <PredictPlan v-else :plan="prediction.plan" :events="shownEvents" :trace="prediction.trace" :edited="!!planEvents"   :view-original="viewOriginal" :bag-extras="bagExtras" @bag-extra="setBagExtra" @update:events="editEvents" @toggle-original="viewOriginal = !viewOriginal" @reset="resetEvents" />
       </section>
     </div>
     </div>
@@ -471,13 +429,20 @@ const warnText = (w) => {
       <div class="dialog wide">
         <h3>{{ t('predict.plans') }}</h3>
         <p v-if="!plans.length" class="hint">{{ t('predict.noPlans') }}</p>
+        <input v-if="plans.length > 5" v-model="planQuery" type="search" class="psearch" :placeholder="t('predict.searchPlans')" />
+        <p v-if="plans.length && !filteredPlans.length" class="hint">{{ t('predict.noMatch') }}</p>
         <ul class="planlist">
-          <li v-for="p in plans" :key="p.id" :class="{ cur: p.id === currentPlanId }">
-            <span class="pn"><b>{{ p.name }}</b><small class="mono">{{ p.routeName }} · {{ p.original ? p.original.route.distanceKm.toFixed(1) + ' km · ' + hhmm(p.original.time.p50) + ' · ' : '' }}{{ fmtDate(p.savedAt) }}{{ p.events ? ' · ' + t('plan.edited') : '' }}</small></span>
+          <li v-for="p in pagePlans" :key="p.id" :class="{ cur: p.id === currentPlanId }">
+            <span class="pn"><b>{{ p.name }}</b><small class="mono">{{ p.routeName }} · {{ p.km ? p.km.toFixed(1) + ' km · ' : '' }}{{ p.timeS ? hhmm(p.timeS) + ' · ' : '' }}{{ fmtDate(p.savedAt) }}{{ p.edited ? ' · ' + t('plan.edited') : '' }}</small></span>
             <button class="btn sm" @click="openPlan(p)">{{ t('predict.open') }}</button>
             <button class="link" @click="removePlan(p)">{{ t('common.remove') }}</button>
           </li>
         </ul>
+        <div v-if="pageCount > 1" class="pager">
+          <button class="btn sm" :disabled="planPage === 0" @click="planPage--">‹</button>
+          <span class="mono">{{ planPage + 1 }} / {{ pageCount }} · {{ filteredPlans.length }}</span>
+          <button class="btn sm" :disabled="planPage >= pageCount - 1" @click="planPage++">›</button>
+        </div>
         <div class="row end">
           <button class="btn" @click="newPlan">{{ t('predict.newPlan') }}</button>
           <button class="btn" @click="showPlans = false">{{ t('common.close') }}</button>
@@ -503,11 +468,14 @@ const warnText = (w) => {
 
 <style scoped>
 .predict-page { flex: 1; min-width: 0; min-height: 0; height: calc(100vh - var(--navbar-h)); padding: 14px 20px 16px; overflow: hidden; display: flex; flex-direction: column; gap: 10px; }
-.cols.collapsed { grid-template-columns: minmax(0, 1fr); }
+.cols.collapsed { grid-template-columns: 16px minmax(0, 1fr); }
+.handle { align-self: center; height: 56px; width: 16px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-dim); cursor: pointer; font-size: 15px; line-height: 1; } .handle:hover { color: var(--text); background: var(--surface-alt); }
+.aidrow { display: flex; flex-direction: column; gap: 5px; } .ar1 { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; } .aidrow .desc { width: 100%; box-sizing: border-box; }
+.psearch { width: 100%; box-sizing: border-box; margin: 4px 0; } .pager { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 12px; margin: 6px 0; }
 .btn.sm { padding: 4px 10px; font-size: 12.5px; } .cnt { color: var(--text-muted); } .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #d97706; margin-left: 6px; }
 .dialog.wide { width: 520px; } .planlist { list-style: none; margin: 8px 0; padding: 0; max-height: 50vh; overflow-y: auto; } .planlist li { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--border); } .planlist li.cur .pn b { color: var(--accent-strong); } .planlist .pn { flex: 1; min-width: 0; } .planlist small { display: block; color: var(--text-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .info { cursor: help; font-size: 17px; color: var(--text-muted); } .info:hover { color: var(--text); }
-.cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(340px, 460px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; }
+.cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(340px, 460px) 16px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; }
 .left, .right { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; }
 .left { overflow-y: auto; padding-right: 6px; }
 .mapbox { flex: 1; min-height: 200px; }
@@ -518,14 +486,15 @@ const warnText = (w) => {
 .pname { margin: 0 0 8px; font-size: 13px; }
 .astats { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 4px 8px; margin-bottom: 4px; }
 .astats div { display: flex; flex-direction: column; gap: 1px; } .astats b { font-size: 16px; } .astats b.sm { font-size: 14px; line-height: 25px; } .astats span { font-size: 11px; color: var(--text-muted); }
-.aidrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed var(--border); }
-.aidrow input[type='number'] { width: 70px; } .aidrow .nmf { flex: 1; min-width: 110px; } .aidrow .nmf input { width: 100%; box-sizing: border-box; }
+.aidrow { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed var(--border); }
+.aidrow input[type='number'] { width: 66px; }
 label.ck { flex-direction: row; align-items: center; gap: 4px; padding-bottom: 6px; }
 .paste { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; margin: 6px 0; } .paste textarea { width: 100%; box-sizing: border-box; background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font: 12.5px ui-monospace, monospace; padding: 6px 8px; }
+.contrib { table-layout: fixed; width: 100%; font-size: 11.5px; } .contrib td, .contrib th { padding-left: 3px; padding-right: 3px; } .contrib th:first-child { width: 76px; } .contrib .xc { width: 22px; text-align: center; } .scroll { overflow-x: auto; }
 .contrib .ttl td { padding: 7px 6px 0; border-top: 1px solid var(--border); font-size: 12.5px; max-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .contrib .dat td { padding: 1px 6px 6px; border-top: none; color: var(--text-dim); }
 .nut { margin: 8px 0; font-size: 13px; } .nut summary { cursor: pointer; color: var(--text-dim); margin-bottom: 6px; }
-@media (max-width: 1000px) { .predict-page { overflow-y: auto; height: auto; } .cols, .cols.collapsed { display: flex; flex-direction: column; } .left { overflow: visible; padding: 0; } .mapbox { flex: none; height: 320px; } .panel { max-height: none; } }
+@media (max-width: 1000px) { .handle { display: none; } .predict-page { overflow-y: auto; height: auto; } .cols, .cols.collapsed { display: flex; flex-direction: column; } .left { overflow: visible; padding: 0; } .mapbox { flex: none; height: 320px; } .panel { max-height: none; } }
 .toolbar { display: flex; align-items: center; gap: 12px; }
 .toolbar h2 { font-size: 22px; margin: 0; }
 .spacer { flex: 1; }

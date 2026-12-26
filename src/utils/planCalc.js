@@ -55,3 +55,10 @@ export function kmAtTime(trace, tS) {
   while (lo < hi) { const m = (lo + hi) >> 1; if (t[m] >= tS) hi = m; else lo = m + 1 }
   return (lo * trace.step) / 1000
 }
+
+// elapsed seconds when reaching km (inverse of kmAtTime), interpolated between 100 m steps
+export function timeAtKm(trace, km) {
+  const x = (km * 1000) / trace.step, n = trace.t.length - 1
+  const i = Math.max(0, Math.min(n - 1, Math.floor(x))), f = Math.max(0, Math.min(1, x - i))
+  return Math.round(trace.t[i] + (trace.t[i + 1] - trace.t[i]) * f)
+}
